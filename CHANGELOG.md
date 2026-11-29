@@ -32,3 +32,5 @@ Arranque gráfico, entorno privado opcional, gestión de descargas, biblioteca m
 - Limpieza opcional de referencia, mezcla vocal compensada, diagnóstico básico de cobertura e importación MP3 en Editor.
 
 - Preparación vocal con nivel seguro, control de ganancia y diagnóstico de errores; ajustes de interfaz y configuración de edición.
+
+- Editor: pestañas de extracción vocal/instrumental y selección por cursor, letra original revisable.

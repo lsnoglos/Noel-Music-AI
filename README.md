@@ -85,3 +85,5 @@ DeepFilterNet2 opcional (9.4 MB; archivo fijado por commit y hash Git blob) limp
 
 ### Preparación vocal
 Nivelación automática antes de DeepFilterNet2 y después al preparar el perfil; ajuste de objetivo ±6 dB, margen de pico -2 dBFS y escucha de referencia preparada antes de generar. No recupera voz ausente. Las conversiones fallidas guardan pistas privadas en runs/.voice-diagnostics (pueden eliminarse manualmente); no aparecen como canciones. Editor usa su modelo ACE-Step predeterminado desde Configuración. Los motores vocales siguen siendo únicos y fijos. Transcripción automática y edición exacta de letra aún pendientes.
+
+Editor: forma de onda y cursor comunes, pestañas Modificar canción, Extraer pista y Extraer voz, extracción HTDemucs a un WAV nuevo, letra original revisable desde biblioteca o manual. Repaint usa intervalo marcado y letra completa actualizada; conserva PCM externo solo en formato compatible. No incluye todavía ASR ni alineación de nuevas sílabas a notas.

@@ -385,3 +385,51 @@ def isolate_reference(root,models,mode,source,folder,cancel):
     if len(matches)!=1:
         raise ValueError("No se encontró una pista vocal única.")
     return matches[0]
+
+
+def extract_stem(root,models,mode,source,destination,kind,cancel):
+    if kind not in ("vocals","instrumental"):
+        raise ValueError("Pista desconocida.")
+    cli=binary(root,mode)
+    if not cli or not model_ready(models,"demucs"):
+        raise ValueError("Instala HTDemucs en Modelos.")
+    with tempfile.TemporaryDirectory(prefix="noel-stems-") as tmp:
+        tmp=Path(tmp)
+        mixture=tmp/"mixture.wav"
+        save_pcm(mixture,load_stereo(source),44100,2)
+        stems=tmp/"stems"
+        stems.mkdir()
+        run_cli(cli,["--task","sep","--family","htdemucs","--model",model_path(models,"demucs"),
+                     "--backend","cpu" if mode=="cpu" else "cuda","--audio",mixture,"--out-dir",stems,"--out-format","pcm16"],cancel,Path(root)/"voice-separation.log")
+        def stem(name):
+            found=[p for p in stems.rglob("*.wav") if p.stem.lower()==name]
+            if len(found)!=1:
+                raise ValueError("No se encontró la pista "+name)
+            return found[0]
+        if cancel.is_set():
+            raise InterruptedError("Extracción cancelada")
+        if kind=="vocals":
+            result=load_stereo(stem("vocals"))
+        else:
+            result=array.array("i",load_stereo(stem("drums")))
+            for name in ("bass","other"):
+                other=load_stereo(stem(name))
+                if len(other)!=len(result):
+                    raise ValueError("Duraciones de pistas inconsistentes.")
+                for i,x in enumerate(other):
+                    result[i]+=x
+            gain=min(1.,32767/max(1,max(abs(min(result)),abs(max(result)))))
+            result=array.array("h",(round(x*gain) for x in result))
+        if cancel.is_set():
+            raise InterruptedError("Extracción cancelada")
+        destination=Path(destination)
+        with destination.open("xb") as stream:
+            try:
+                with wave.open(stream,"wb") as f:
+                    f.setparams((2,2,44100,0,"NONE","not compressed"))
+                    f.writeframes(result.tobytes())
+            except Exception:
+                stream.close()
+                destination.unlink(missing_ok=True)
+                raise
+        return destination
