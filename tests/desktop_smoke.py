@@ -134,7 +134,7 @@ def main():
                 studio.edit_mode.current(1)
                 studio.update_editor()
                 assert studio.repaint_box.winfo_manager()=="pack"
-                assert studio.edit_target_voice.cget("state")=="readonly"
+                assert studio.edit_target_voice.instate(["readonly","!disabled"])
                 assert studio.lyric_segment_list.winfo_exists()
                 assert studio.residual_button.winfo_exists()
             except Exception as exc:
