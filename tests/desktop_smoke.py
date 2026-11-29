@@ -100,7 +100,7 @@ def main():
                 assert studio.phrase_list.winfo_exists()
                 assert studio.save_voice_button.instate(["disabled"])
                 assert not studio.voice_list.curselection()
-                assert set(studio.voice_model_states)=={"tts","demucs","seed"}
+                assert set(studio.voice_model_states)=={"tts","demucs","seed","denoise"}
                 assert "Heavy metal" in studio.genre["values"] and "Ópera" in studio.genre["values"]
                 assert "Música instrumental" not in studio.genre["values"]
                 from noel.voice_profiles import create_profile,save_pcm

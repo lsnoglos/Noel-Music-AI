@@ -2,6 +2,7 @@
 import array
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -20,6 +21,7 @@ RELEASE="https://github.com/0xShug0/audio.cpp/releases/download/"+TAG+"/"
 HF="https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/"
 SINGING_KEYS=("demucs","seed")
 MODELS={
+    "denoise":("DeepFilterNet2/deepfilternet2.safetensors",9368328,"git:d2a4fe4e5dbb1a51f9ec41162460ce82ca4667a6","04a37f2e80ff2dbcdd84cc67848a970bd02a73e0"),
     "tts":("Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-q8_0.gguf",1991217728,"c7d0e6c9485a25ae1f6a4c0796f0023230a0051c44cbd2bd05d73770f2cce637","6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6"),
     "demucs":("HTDemucs-GGUF/htdemucs-q8_0.gguf",61940768,"b0f532ac6e5f373aeb11fa0df73253251e133832d9c8b9942dc58f50bc5b4388","4c9a3098d552a0f3d9b2adc11638a11022c07d7e"),
     "seed":("SeedVC-MLX-GGUF/seed-vc-mlx-q8_0.gguf",3120809440,"17aaccb16e230a5b105187b7bccf3a67ec9899047cddac255c335c73091a88c8","6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6"),
@@ -35,10 +37,19 @@ def model_path(root,key):
     return Path(root)/"voice-models"/MODELS[key][0]
 def runtime_dir(root,mode):
     return Path(root)/"voice-engines"/(TAG+"-"+kind(mode))
+def weight_hash(path,digest,size):
+    if digest.startswith("git:"):
+        h=hashlib.sha1(f"blob {size}\0".encode())
+        with Path(path).open("rb") as f:
+            while chunk:=f.read(1024*1024):
+                h.update(chunk)
+        return "git:"+h.hexdigest()
+    return hash_file(path)
+
 def model_ready(root,key):
     path=model_path(root,key)
     _,size,digest,_=MODELS[key]
-    return path.is_file() and path.stat().st_size==size and hash_file(path)==digest
+    return path.is_file() and path.stat().st_size==size and weight_hash(path,digest,size)==digest
 def binary(root,mode,verify=True):
     folder=runtime_dir(root,mode)
     try:
@@ -53,12 +64,12 @@ def binary(root,mode,verify=True):
         return None
 def download(url,path,size,digest,cancel,progress):
     path.parent.mkdir(parents=True,exist_ok=True)
-    if path.is_file() and path.stat().st_size==size and hash_file(path)==digest:
+    if path.is_file() and path.stat().st_size==size and weight_hash(path,digest,size)==digest:
         return
     if shutil.disk_usage(path.parent).free<size:
         raise ValueError("Espacio insuficiente para "+path.name)
     part=path.with_suffix(path.suffix+".part")
-    h=hashlib.sha256()
+    h=hashlib.sha1(f"blob {size}\0".encode()) if digest.startswith("git:") else hashlib.sha256()
     n=0
     try:
         with urllib.request.urlopen(url,timeout=45) as response,part.open("wb") as out:
@@ -71,15 +82,16 @@ def download(url,path,size,digest,cancel,progress):
                 h.update(data)
                 out.write(data)
                 progress(path.name,n,size)
-        if n!=size or h.hexdigest()!=digest:
-            raise ValueError("SHA-256 incorrecto: "+path.name)
+        if n!=size or (("git:" if digest.startswith("git:") else "")+h.hexdigest())!=digest:
+            raise ValueError("Integridad del archivo incorrecta: "+path.name)
         os.replace(part,path)
     finally:
         part.unlink(missing_ok=True)
 def install(root,models,mode,cancel,progress,keys=None):
     for key in (MODELS if keys is None else keys):
         name,size,digest,rev=MODELS[key]
-        download(HF+rev+"/"+name,model_path(models,key),size,digest,cancel,progress)
+        url=("https://raw.githubusercontent.com/0xShug0/audio.cpp/"+rev+"/assets/framework/audio_utilities/deepfilternet2/deepfilternet2.safetensors") if key=="denoise" else HF+rev+"/"+name
+        download(url,model_path(models,key),size,digest,cancel,progress)
     if binary(root,mode):
         return
     folder=runtime_dir(root,mode)
@@ -153,6 +165,51 @@ def mix_stems(instrumental,vocal):
     peak=max((abs(int(instrumental[i])+(int(vocal[i]) if i<len(vocal) else 0)) for i in range(n)),default=1)
     gain=min(1.,32767/max(1,peak))
     return array.array("h",(round((int(instrumental[i])+(int(vocal[i]) if i<len(vocal) else 0))*gain) for i in range(n)))
+def rms(samples,start=0,end=None):
+    end=len(samples) if end is None else min(end,len(samples))
+    return math.sqrt(sum(int(samples[i])**2 for i in range(start,end))/max(1,end-start))
+
+def balance_vocals(original,converted):
+    """Match active vocal loudness, preserving dynamics and avoiding amplification of silence."""
+    n=min(len(original),len(converted))
+    block=44100 # half-second stereo windows
+    source_levels=[rms(original,a,min(a+block,n)) for a in range(0,n,block)]
+    target_levels=[rms(converted,a,min(a+block,n)) for a in range(0,n,block)]
+    threshold=max(100,max(source_levels,default=0)*.1)
+    active=[i for i,x in enumerate(source_levels) if x>=threshold]
+    if not active:
+        raise ValueError("No se detectó canto suficiente en la pista separada.")
+    present=[i for i in active if target_levels[i]>=max(35,source_levels[i]*.05)]
+    coverage=len(present)/len(active)
+    if not present or coverage<.5:
+        raise ValueError("Conversión vocal incompleta o casi silenciosa; se conserva la canción original.")
+    source_rms=math.sqrt(sum(source_levels[i]**2 for i in present)/len(present))
+    converted_rms=math.sqrt(sum(target_levels[i]**2 for i in present)/len(present))
+    gain=min(4.,max(.25,1.4*source_rms/max(1,converted_rms)))
+    peak=max(abs(min(converted)),abs(max(converted)),1)
+    gain=min(gain,31000/peak)
+    balanced=array.array("h",(round(x*gain) for x in converted))
+    return balanced,dict(source_active_rms=source_rms,converted_active_rms=converted_rms,
+                         gain_db=20*math.log10(gain),active_window_coverage=coverage,
+                         warning="Posibles fragmentos vocales ausentes; escucha las pistas separadas." if coverage<.85 else "")
+
+def denoise_reference(root,models,source,folder,cancel):
+    # DeepFilterNet2 is speech enhancement, not music mastering. Use CPU independently of ACE-Step.
+    cli=binary(root,"cpu") or binary(root,"gpu")
+    if not cli or not model_ready(models,"denoise"):
+        raise ValueError("Instala DeepFilterNet2 y audio.cpp desde Modelos.")
+    samples,rate,channels=read_pcm(source,30.5)
+    prepared=Path(folder)/"denoise-input.wav"
+    save_pcm(prepared,resample(samples,rate,channels,48000,1),48000,1)
+    output=Path(folder)/"denoised.wav"
+    run_cli(cli,["--task","s2s","--family","builtin_audio_utils",
+                 "--model",model_path(models,"denoise").parent,"--load-option","utility=deepfilternet2",
+                 "--backend","cpu","--audio",prepared,"--out",output,"--out-format","pcm16"],cancel,Path(folder)/"denoise.log")
+    clean,rate,channels=read_pcm(output,30.5)
+    if rms(clean)<50:
+        raise ValueError("La limpieza produjo una señal demasiado baja; desactívala y prueba otra muestra.")
+    return output
+
 def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=None,title=None):
     cli=binary(root,mode)
     if cancel.is_set():
@@ -210,10 +267,14 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
             raise InterruptedError("Conversión cancelada")
         stage("Convirtiendo canto con Seed-VC")
         converted=folder/"converted.wav"
-        run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),"--backend",backend,"--task-route","v1_svc","--audio",vocal,"--voice-ref",reference,"--out",converted,"--out-format","pcm16","--num-inference-steps","30","--request-option","auto_f0_adjust=false"],cancel,Path(root)/"voice-conversion.log")
+        run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),"--backend",backend,"--task-route","v1_svc","--audio",vocal,"--voice-ref",reference,"--out",converted,"--out-format","pcm16","--num-inference-steps","50","--request-option","f0_condition=true","--request-option","auto_f0_adjust=false"],cancel,Path(root)/"voice-conversion.log")
         stage("Mezclando pistas")
         new_voice=load_stereo(converted)
-        result=mix_stems(instrumental,new_voice)
+        original_voice=load_stereo(vocal)
+        balanced,quality=balance_vocals(original_voice,new_voice)
+        del original_voice,new_voice
+        save_pcm(folder/"vocals-balanced.wav",balanced,44100,2)
+        result=mix_stems(instrumental,balanced)
         save_pcm(folder/"song.wav",result,44100,2)
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada")
@@ -222,11 +283,12 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
                   ai_generated=True,wav_sha256=hash_file(folder/"song.wav"),
                   editing=dict(mode="voice_conversion",source_sha256=hash_file(source),voice_profile_id=profile["id"],
                                voice_reference_sha256=profile["sha256"],reference_authorized=True,engine=TAG,
-                               instrumental_sha256=hash_file(folder/"instrumental.wav"),separated_instrumental=True)))
+                               instrumental_sha256=hash_file(folder/"instrumental.wav"),separated_instrumental=True,
+                               voice_quality=quality,inference_steps=50)))
         write_json(folder/"display.json",{"title":(title or Path(source).stem)+" · "+profile["name"]})
         mixture.unlink()
         folder.rename(final)
-        return metrics
+        return dict(metrics,voice_warning=quality["warning"])
     finally:
         if folder.exists():
             shutil.rmtree(folder)

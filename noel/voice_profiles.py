@@ -149,25 +149,25 @@ class Recorder:
                 self.active=False
 
 
-def import_audio(source,destination):
+def import_audio(source,destination,sample_rate=44100,min_seconds=5):
     """Bound decoding to five minutes; the source is never changed."""
     import miniaudio
     source=Path(source)
     if source.suffix.lower() not in (".mp3",".wav") or source.stat().st_size>128*1024**2:
         raise ValueError("Selecciona MP3 o WAV de hasta 128 MiB.")
-    stream=miniaudio.stream_file(str(source),output_format=miniaudio.SampleFormat.SIGNED16,nchannels=2,sample_rate=44100)
+    stream=miniaudio.stream_file(str(source),output_format=miniaudio.SampleFormat.SIGNED16,nchannels=2,sample_rate=sample_rate)
     frames=0
     try:
         with wave.open(str(destination),"wb") as f:
-            f.setparams((2,2,44100,0,"NONE","not compressed"))
+            f.setparams((2,2,sample_rate,0,"NONE","not compressed"))
             for block in stream:
                 frames+=len(block)//2
-                if frames>300*44100:
+                if frames>300*sample_rate:
                     raise ValueError("El audio supera cinco minutos.")
                 f.writeframesraw(block.tobytes())
-        if frames<5*44100:
-            raise ValueError("La muestra debe durar al menos cinco segundos.")
-        return frames/44100
+        if frames<min_seconds*sample_rate:
+            raise ValueError(f"El audio debe durar al menos {min_seconds} segundos.")
+        return frames/sample_rate
     except Exception:
         Path(destination).unlink(missing_ok=True)
         raise
