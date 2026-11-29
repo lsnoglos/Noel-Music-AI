@@ -21,6 +21,7 @@ RELEASE="https://github.com/0xShug0/audio.cpp/releases/download/"+TAG+"/"
 HF="https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/"
 SINGING_KEYS=("demucs","seed")
 MODELS={
+    "asr":("Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf",1151279968,"5c53bbb9a6b2ade85c16c290c560658ca18b78a23c323378528f1f945683fcbe","6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6"),
     "denoise":("DeepFilterNet2/deepfilternet2.safetensors",9368328,"git:d2a4fe4e5dbb1a51f9ec41162460ce82ca4667a6","04a37f2e80ff2dbcdd84cc67848a970bd02a73e0"),
     "tts":("Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-q8_0.gguf",1991217728,"c7d0e6c9485a25ae1f6a4c0796f0023230a0051c44cbd2bd05d73770f2cce637","6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6"),
     "demucs":("HTDemucs-GGUF/htdemucs-q8_0.gguf",61940768,"b0f532ac6e5f373aeb11fa0df73253251e133832d9c8b9942dc58f50bc5b4388","4c9a3098d552a0f3d9b2adc11638a11022c07d7e"),
@@ -433,3 +434,172 @@ def extract_stem(root,models,mode,source,destination,kind,cancel):
                 destination.unlink(missing_ok=True)
                 raise
         return destination
+
+
+def interval_frames(start,end,rate,total):
+    if not (math.isfinite(start) and math.isfinite(end)):
+        raise ValueError("Intervalo inválido.")
+    a,b=round(start*rate),round(end*rate)
+    if not 0<=a<b<=total or b-a<rate:
+        raise ValueError("Selecciona un intervalo válido de al menos un segundo.")
+    return a,b
+
+def replace_vocal_pcm(source,old_voice,new_voice,rate,channels,start,end):
+    """Replace estimated voice only inside the range. Preserve original PCM elsewhere.
+    Both voices are already in source format and new_voice is the interval only."""
+    a,b=interval_frames(start,end,rate,len(source)//channels)
+    n=(b-a)*channels
+    if len(old_voice)<b*channels or abs(len(new_voice)-n)>round(rate*.25)*channels:
+        raise ValueError("La conversión no conserva la duración del fragmento.")
+    if len(new_voice)<n:
+        new_voice=array.array("h",new_voice)
+        new_voice.extend([0]*(n-len(new_voice)))
+    output=array.array("h",source)
+    fade=max(1,min(round(rate*.04),(b-a)//2))
+    # Original minus separated voice gives a fixed residual; limit the added vocal
+    # instead of normalizing the whole song. Fade only INSIDE selected boundaries.
+    clipped=0
+    for f in range(b-a):
+        weight=min(1.,f/fade,(b-a-1-f)/fade)
+        for c in range(channels):
+            i=(a+f)*channels+c
+            j=f*channels+c
+            value=round(source[i]+weight*(int(new_voice[j])-int(old_voice[i])))
+            if value>32767 or value<-32768:
+                clipped+=1
+            output[i]=max(-32768,min(32767,value))
+    if clipped>n*.005:
+        raise ValueError("La mezcla del fragmento saturaría demasiado. No se guardó.")
+    return output,dict(clipped_samples=clipped,pcm_outside_exact=True,fade_ms=1000*fade/rate)
+
+def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage,start,end,request=None):
+    cli=binary(root,mode)
+    if not cli or not all(model_ready(models,k) for k in SINGING_KEYS):
+        raise ValueError("Instala HTDemucs y Seed-VC en Modelos.")
+    if not profile.get("authorized") or hash_file(reference)!=profile["sha256"]:
+        raise ValueError("Referencia vocal no autorizada o modificada.")
+    original,rate,channels=read_pcm(source)
+    a,b=interval_frames(start,end,rate,len(original)//channels)
+    runs=Path(runs)
+    runs.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".interval-",dir=runs) as tmp:
+        tmp=Path(tmp)
+        vocal=tmp/"original-vocal.wav"
+        stage("Separando la voz original")
+        extract_stem(root,models,mode,source,vocal,"vocals",cancel)
+        pcm,sr,ch=read_pcm(vocal)
+        old=resample(pcm,sr,ch,rate,channels)
+        del pcm
+        if len(old)<b*channels:
+            raise ValueError("La pista vocal separada no cubre el intervalo.")
+        clip=old[a*channels:b*channels]
+        clip_path=tmp/"clip.wav"
+        save_pcm(clip_path,resample(clip,rate,channels,44100,2),44100,2)
+        ref=tmp/"reference.wav"
+        normalize_reference(reference,ref)
+        converted=tmp/"converted.wav"
+        stage("Convirtiendo únicamente el fragmento")
+        run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),
+                     "--backend","cpu" if mode=="cpu" else "cuda","--task-route","v1_svc",
+                     "--audio",clip_path,"--voice-ref",ref,"--out",converted,"--out-format","pcm16",
+                     "--num-inference-steps","50","--request-option","f0_condition=true","--request-option","auto_f0_adjust=false"],
+                cancel,Path(root)/"voice-conversion.log")
+        balanced,quality=balance_vocals(load_stereo(clip_path),load_stereo(converted))
+        replacement=resample(balanced,44100,2,rate,channels)
+        mixed,report=replace_vocal_pcm(original,old,replacement,rate,channels,start,end)
+        if cancel.is_set():
+            raise InterruptedError("Conversión cancelada.")
+        return save_interval_version(runs,source,mixed,rate,channels,start,end,
+             dict(mode="voice_interval",profile_id=profile["id"],voice_quality=quality,**report),
+             request,Path(source).stem+" · "+profile["name"]+" · Fragmento")
+
+def save_interval_version(runs,source,pcm,rate,channels,start,end,editing,request,title):
+    runs=Path(runs)
+    runs.mkdir(parents=True,exist_ok=True)
+    folder=Path(tempfile.mkdtemp(prefix=".pending-",dir=runs))
+    final=runs/uuid.uuid4().hex
+    try:
+        save_pcm(folder/"song.wav",pcm,rate,channels)
+        metrics=dict(version=final.name,seconds=len(pcm)/rate/channels,actual_seconds=len(pcm)/rate/channels)
+        write_json(folder/"version.json",dict(request=request or {"caption":"Edición vocal","lyrics":""},
+            metrics=metrics,ai_generated=True,wav_sha256=hash_file(folder/"song.wav"),
+            editing=dict(editing,start=start,end=end,source_sha256=hash_file(source),reference_authorized=True)))
+        write_json(folder/"display.json",{"title":title})
+        folder.rename(final)
+        return metrics
+    finally:
+        if folder.exists():
+            shutil.rmtree(folder)
+
+def transcribe_lyrics(root,models,mode,source,language,cancel,stage):
+    """ASR on isolated vocals, approximate block times, not word alignment."""
+    cli=binary(root,mode)
+    if not cli or not all(model_ready(models,k) for k in ("demucs","asr")):
+        raise ValueError("Instala HTDemucs y Qwen3-ASR en Modelos.")
+    with tempfile.TemporaryDirectory(prefix="noel-asr-") as tmp:
+        tmp=Path(tmp)
+        vocal=tmp/"vocals.wav"
+        stage("Separando voz para reconocer letra")
+        extract_stem(root,models,mode,source,vocal,"vocals",cancel)
+        pcm,rate,ch=read_pcm(vocal)
+        mono=resample(pcm,rate,ch,16000,1)
+        results=[]
+        block=20*16000
+        for a in range(0,len(mono),block):
+            if cancel.is_set():
+                raise InterruptedError("Reconocimiento cancelado")
+            b=min(a+block,len(mono))
+            chunk=mono[a:b]
+            # Omit almost silent blocks; this does not establish speech presence.
+            if rms(chunk)<35:
+                continue
+            if len(chunk)<16000:
+                chunk.extend([0]*(16000-len(chunk)))
+            wav=tmp/"chunk.wav"
+            txt=tmp/"transcript.txt"
+            txt.unlink(missing_ok=True)
+            save_pcm(wav,chunk,16000,1)
+            stage(f"Reconociendo letra: {a/16000:.0f}–{b/16000:.0f} s")
+            args=["--task","asr","--family","qwen3_asr","--model",model_path(models,"asr"),
+                  "--backend","cpu" if mode=="cpu" else "cuda","--audio",wav,"--text","","--text-out",txt]
+            if language and language!="auto":
+                args.extend(["--language",language])
+            run_cli(cli,args,cancel,Path(root)/"lyrics-asr.log")
+            if not txt.is_file():
+                raise RuntimeError("El motor ASR no devolvió texto.")
+            text=txt.read_text("utf-8").strip()
+            if text:
+                results.append(dict(start=a/16000,end=b/16000,text=text))
+        if not results:
+            raise ValueError("No se reconoció letra. Comprueba la pista vocal.")
+        return results
+
+def remix_edited_vocal(root,models,runs,source,generated,mode,cancel,stage,start,end,request=None):
+    """Experimental: keep original residual backing; use vocal from ACE-Step edit.
+    Does not claim exact singer, melody, or clean instrumental separation."""
+    original,rate,channels=read_pcm(source)
+    a,b=interval_frames(start,end,rate,len(original)//channels)
+    with tempfile.TemporaryDirectory(prefix="noel-revoice-") as tmp:
+        tmp=Path(tmp)
+        old_path,new_path=tmp/"old.wav",tmp/"new.wav"
+        stage("Separando voz original")
+        extract_stem(root,models,mode,source,old_path,"vocals",cancel)
+        stage("Separando la voz generada por ACE-Step")
+        extract_stem(root,models,mode,generated,new_path,"vocals",cancel)
+        old,sr,ch=read_pcm(old_path)
+        old=resample(old,sr,ch,rate,channels)
+        new,sr,ch=read_pcm(new_path)
+        new=resample(new,sr,ch,rate,channels)
+        if len(new)<b*channels or len(old)<b*channels:
+            raise ValueError("Las pistas no cubren el intervalo.")
+        stage("Recomponiendo con el acompañamiento original estimado")
+        # Only accept a replacement with plausible signal and duration.
+        clip=new[a*channels:b*channels]
+        balanced,quality=balance_vocals(resample(old[a*channels:b*channels],rate,channels,44100,2),
+                                      resample(clip,rate,channels,44100,2))
+        output,report=replace_vocal_pcm(original,old,resample(balanced,44100,2,rate,channels),rate,channels,start,end)
+        if cancel.is_set():
+            raise InterruptedError("Edición cancelada")
+        return save_interval_version(runs,source,output,rate,channels,start,end,
+            dict(mode="lyrics_residual_experimental",voice_quality=quality,**report),
+            request,Path(source).stem+" · Letra experimental")

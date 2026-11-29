@@ -279,7 +279,7 @@ class Studio:
         self.text_runtime_status.pack(anchor="w")
         ttk.Label(setup,text="Modelos de voz",font=("Segoe UI",15,"bold")).pack(anchor="w",pady=(16,4))
         self.voice_model_states={}
-        for key,label in (("tts","Qwen3-TTS 0.6B · voz hablada"),("demucs","HTDemucs Q8 · separación"),("seed","Seed-VC Q8 · conversión de canto"),("denoise","DeepFilterNet2 · limpieza de voz")):
+        for key,label in (("tts","Qwen3-TTS 0.6B · voz hablada"),("demucs","HTDemucs Q8 · separación"),("seed","Seed-VC Q8 · conversión de canto"),("denoise","DeepFilterNet2 · limpieza de voz"),("asr","Qwen3-ASR 0.6B · reconocer letras")):
             row=ttk.Frame(setup,padding=6)
             row.pack(fill="x")
             ttk.Label(row,text=label,style="Field.TLabel").pack(anchor="w")
@@ -607,6 +607,15 @@ class Studio:
                     path=voice_engine.model_path(self.models,key)
                     self.voice_model_states[key].configure(text=("✓ Instalado y verificado" if ok else "⚠ Requiere reparación" if path.exists() else "○ No descargado")+" · "+str(round(voice_engine.MODELS[key][1]/1e6))+" MB")
                 self.voice_runtime_status.configure(text="✓ Motor audio.cpp verificado" if ready else "Motor audio.cpp pendiente para el dispositivo seleccionado")
+            elif kind == "lyrics_recognized":
+                source,segments=text
+                if self.edit_source==source:
+                    self.lyric_segments=segments
+                    self.lyric_segment_list.delete(0,"end")
+                    for item in segments:
+                        self.lyric_segment_list.insert("end",f"{item['start']:.0f}–{item['end']:.0f} s · {item['text'][:100]}")
+                    self.original_lyrics.delete("1.0","end")
+                    self.original_lyrics.insert("1.0","\n".join(item["text"] for item in segments))
             elif kind == "stem_result":
                 key,path=text
                 self.stem_results[key]=path
@@ -1552,7 +1561,7 @@ class Studio:
             return
         profile=self.voice_profiles.get(self.edit_target_voice.get())
         if not profile:
-            messagebox.showinfo("Editor musical","Selecciona un perfil vocal guardado; cambia de Repaint a otro modo si es necesario.")
+            messagebox.showinfo("Editor musical","Selecciona un perfil vocal guardado.")
             return
         if not self.voice_precheck():
             return
@@ -1562,9 +1571,17 @@ class Studio:
         manifest=source.with_name("version.json")
         if source.parent.parent==self.runs and manifest.is_file():
             request=json.loads(manifest.read_text("utf-8"))["request"]
+        interval=None
+        if self.edit_mode.get()==editor.MODES["repaint"]:
+            try:
+                interval=(float(self.edit_start.get()),float(self.edit_end.get()))
+                voice_engine.interval_frames(*interval,48000,round(self.edit_duration_seconds*48000))
+            except ValueError as exc:
+                messagebox.showerror("Editor musical",str(exc))
+                return
         def work():
-            result=voice_engine.convert(RUNTIME,self.models,self.runs,source,voice_profiles.reference(self.voice_root,profile),
-                                        profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request)
+            args=(RUNTIME,self.models,self.runs,source,voice_profiles.reference(self.voice_root,profile),profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)))
+            result=voice_engine.convert_interval(*args,*interval,request) if interval else voice_engine.convert(*args,request)
             self.events.put(("edited",result["version"]))
             return "Nueva versión vocal guardada. "+result.get("voice_warning","")
         self.run(work,"Edición musical")
@@ -1610,6 +1627,7 @@ class Studio:
         self.edit_peaks=[]
         self.edit_cursor=0.
         self.stem_results={}
+        self.lyric_segments=[]
         self.edit_temp=None
         self.edit_result_path=None
         row=ttk.Frame(parent)
@@ -1646,9 +1664,14 @@ class Studio:
         self.edit_caption=ttk.Entry(form)
         self.edit_caption.insert(0,"Preserve the musical arrangement, rhythm, melody and vocal character of the reference")
         self.edit_caption.pack(fill="x")
-        self.field_label(form,"Letra original (revisable)","Se recupera de canciones de la biblioteca; para audio externo pégala o escríbela. Transcripción automática pendiente.")
+        self.field_label(form,"Letra original (revisable)","Se recupera de canciones de la biblioteca; para audio externo pégala o escríbela. El reconocimiento automático es aproximado.")
         self.original_lyrics=tk.Text(form,height=4,wrap="word",background="white",foreground="#22243a")
         self.original_lyrics.pack(fill="x")
+        ttk.Button(form,text="✦ Reconocer letra automáticamente",command=self.recognize_editor_lyrics).pack(anchor="w",pady=3)
+        self.lyric_segment_list=tk.Listbox(form,height=4,exportselection=False,background="white",foreground="#22243a")
+        self.lyric_segment_list.pack(fill="x")
+        self.lyric_segment_list.bind("<<ListboxSelect>>",self.select_lyric_segment)
+        ttk.Label(form,text="Marcas por bloques aproximados; corrige la letra antes de editar.",wraplength=550).pack(anchor="w")
         ttk.Button(form,text="Copiar original a letra de edición",command=self.copy_original_lyrics).pack(anchor="w")
         self.field_label(form,"Letra actualizada","Repaint requiere la letra completa actualizada, incluyendo las partes que no cambian. No garantiza sincronía exacta.")
         self.edit_lyrics=tk.Text(form,height=7,wrap="word")
@@ -1661,7 +1684,7 @@ class Studio:
         left.grid(row=0,column=0,sticky="ew",padx=(0,4))
         right.grid(row=0,column=1,sticky="ew")
         self.edit_language=self.combo(left,"Idioma",list(LANGUAGES),"Idioma del canto.")
-        self.edit_target_voice=self.combo(right,"Voz guardada (opcional)",["Original / automática"],"Aplicar un perfil después de la edición. No se aplica a Repaint con PCM exacto.")
+        self.edit_target_voice=self.combo(right,"Voz guardada (opcional)",["Original / automática"],"En Repaint, el perfil se aplica únicamente al intervalo mediante conversión vocal.")
         self.cover_box=ttk.Frame(form)
         self.edit_fidelity=self.combo(self.cover_box,"Fidelidad a la referencia",list(editor.FIDELITY),"Alta favorece conservar la fuente, pero puede dificultar cambios de letra.")
         self.edit_fidelity.set("Equilibrada")
@@ -1694,7 +1717,9 @@ class Studio:
         self.edit_button.pack(fill="x",pady=5)
         self.replace_voice_button=ttk.Button(form,text="Sustituir cantante sin regenerar música",command=lambda:self.refresh_then(self.replace_editor_voice))
         self.replace_voice_button.pack(fill="x",pady=3)
-        self.edit_status=ttk.Label(form,text="Pista instrumental idéntica + letra nueva: módulo de separación y síntesis vocal pendiente.",wraplength=650)
+        self.residual_button=ttk.Button(form,text="✦ Cambiar letra sobre acompañamiento original (experimental)",command=lambda:self.refresh_then(self.edit_lyrics_on_backing))
+        self.residual_button.pack(fill="x",pady=3)
+        self.edit_status=ttk.Label(form,text="La edición sobre acompañamiento original usa separación estimada y ACE-Step; no garantiza voz ni melodía exactas.",wraplength=650)
         self.edit_status.pack(anchor="w",pady=6)
         result=ttk.Frame(form)
         result.pack(fill="x")
@@ -1713,9 +1738,7 @@ class Studio:
             "repaint":"Regenera únicamente el intervalo solicitado. Con PCM exacto activo, los datos fuera del intervalo se copian del WAV original; puede haber una unión audible.",
             "voice":"Crea música nueva usando un fragmento vocal autorizado de 1–30 segundos como referencia tímbrica. No garantiza la misma voz."
         }[mode])
-        self.edit_target_voice.configure(state="disabled" if mode=="repaint" else "readonly")
-        if mode=="repaint":
-            self.edit_target_voice.current(0)
+        self.edit_target_voice.configure(state="readonly")
         self.edit_consent.set(False)
 
     def set_edit_source(self,path,lyrics=None,caption=None,display_name=None):
@@ -1734,6 +1757,8 @@ class Studio:
         self.edit_peaks=envelope(self.edit_source,200)
         self.edit_cursor=0.
         self.stem_results.clear()
+        self.lyric_segments=[]
+        self.lyric_segment_list.delete(0,"end")
         self.edit_consent.set(False)
         self.edit_source_label.configure(text=f"{display_name or self.edit_source.name} · {duration:.2f} s")
         self.original_lyrics.delete("1.0","end")
@@ -1781,6 +1806,73 @@ class Studio:
         manifest=json.loads(path.with_name("version.json").read_text("utf-8"))
         request=manifest["request"]
         self.set_edit_source(path,request.get("lyrics",""),request.get("caption",""))
+
+    def recognize_editor_lyrics(self):
+        if self.busy or not self.edit_source:
+            return
+        if not self.edit_consent.get() and not messagebox.askyesno("Reconocer letra","¿Autorizas el procesamiento local de esta canción?"):
+            return
+        if not self.require_voice_models(("demucs","asr")):
+            return
+        if self.original_lyrics.get("1.0","end-1c").strip() and not messagebox.askyesno("Reconocer letra","¿Reemplazar el texto original editable con el reconocimiento?"):
+            return
+        source=self.edit_source
+        language=LANGUAGES[self.edit_language.get()][0]
+        def work():
+            result=voice_engine.transcribe_lyrics(RUNTIME,self.models,self.device_mode,source,language,self.cancel,lambda s:self.events.put(("stage",s)))
+            self.events.put(("lyrics_recognized",(source,result)))
+            return "Letra reconocida. Revisa los errores y las marcas aproximadas."
+        self.run(work,"Reconocimiento de letra")
+
+    def select_lyric_segment(self,_=None):
+        selected=self.lyric_segment_list.curselection()
+        if not selected:
+            return
+        item=self.lyric_segments[selected[0]]
+        self.edit_mode.set(editor.MODES["repaint"])
+        self.update_editor()
+        for widget,key in ((self.edit_start,"start"),(self.edit_end,"end")):
+            widget.delete(0,"end")
+            widget.insert(0,f"{item[key]:.2f}")
+        self.edit_cursor=item["start"]
+        self.draw_edit_wave()
+
+    def edit_lyrics_on_backing(self):
+        if self.busy or not self.edit_source or not self.edit_consent.get():
+            messagebox.showinfo("Editor musical","Abre una canción y confirma la autorización.")
+            return
+        if self.edit_mode.get()!=editor.MODES["repaint"]:
+            messagebox.showinfo("Editor musical","Selecciona Editar un fragmento · Repaint y marca el intervalo. Para toda la canción, marca su duración completa.")
+            return
+        if self.voice_profiles.get(self.edit_target_voice.get()):
+            messagebox.showinfo("Editor musical","Esta prueba utiliza la voz generada por ACE-Step. Para una voz personalizada, usa después Sustituir cantante por fragmento.")
+            return
+        try:
+            start,end=float(self.edit_start.get()),float(self.edit_end.get())
+            voice_engine.interval_frames(start,end,48000,round(self.edit_duration_seconds*48000))
+        except ValueError as exc:
+            messagebox.showerror("Editor musical",str(exc))
+            return
+        lyrics=self.edit_lyrics.get("1.0","end").strip()
+        caption=self.edit_caption.get().strip()
+        if not lyrics or not caption:
+            messagebox.showinfo("Editor musical","Escribe la letra completa actualizada y la descripción musical.")
+            return
+        model=self.editor_default
+        if not self.require_voice_models(("demucs",)) or not self.preflight("editor",model):
+            return
+        source=self.edit_source
+        language=LANGUAGES[self.edit_language.get()][0]
+        fidelity=self.edit_fidelity.get()
+        def work():
+            with self.engine_session(music=model) as (engine,props):
+                self.events.put(("stage","Generando la nueva interpretación experimental"))
+                result=editor.edit_song(engine,props,self.runs,source,"repaint",caption,lyrics,language,model,
+                                        secrets.randbelow(2**31),fidelity,start,end,30,True,False)
+            final=voice_engine.remix_edited_vocal(RUNTIME,self.models,self.runs,source,self.runs/result["version"]/"song.wav",self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics})
+            self.events.put(("edited",final["version"]))
+            return "Versión experimental guardada; escucha la voz y el acompañamiento."
+        self.run(work,"Edición musical")
 
     def copy_original_lyrics(self):
         self.edit_lyrics.delete("1.0","end")
@@ -1882,7 +1974,7 @@ class Studio:
             return
         fidelity=self.edit_fidelity.get()
         preserve=self.exact_pcm.get()
-        profile=self.voice_profiles.get(self.edit_target_voice.get()) if mode!="repaint" else None
+        profile=self.voice_profiles.get(self.edit_target_voice.get())
         if profile and not self.voice_precheck():
             return
         self.edit_status.configure(text="Preparando edición experimental…")
@@ -1893,7 +1985,11 @@ class Studio:
                                         secrets.randbelow(2**31),fidelity,start,end,seconds,True,preserve)
             if profile:
                 try:
-                    result=self.apply_voice_result(result,profile)
+                    if mode=="repaint":
+                        edited=self.runs/result["version"]/"song.wav"
+                        result=voice_engine.convert_interval(RUNTIME,self.models,self.runs,edited,voice_profiles.reference(self.voice_root,profile),profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics})
+                    else:
+                        result=self.apply_voice_result(result,profile)
                 except (InterruptedError, OSError, ValueError, RuntimeError) as exc:
                     raise type(exc)("La edición original se guardó; no se completó la conversión vocal: "+str(exc)) from exc
             self.events.put(("edited",result["version"]))
