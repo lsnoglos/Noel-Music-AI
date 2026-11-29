@@ -39,3 +39,5 @@ Calidad vocal: DeepFilterNet2, ganancia relativa a voz original, comprobación c
 Nivelación de referencia y escucha previa, diagnóstico persistente para conversión fallida, ventana mayor y scroll auxiliar automático, botón de generación al pie, modelo de edición independiente. Pendiente inferencia y escucha; editor con transcripción temporal, extracción y reemplazo de cantante por intervalo requieren incrementos posteriores.
 
 Segundo incremento: pestañas de extracción HTDemucs y forma de onda con marcas; letra original manual/biblioteca. Falta ASR, alineación letra-tiempo y síntesis nueva sobre instrumental exacto, y conversión de perfil restringida al intervalo.
+
+Incremento experimental: Qwen3-ASR por bloques, SVC por intervalo con preservación PCM exterior, prueba de letra con voz regenerada y acompañamiento residual original. Falta alineación fonética por palabra y síntesis cantada sobre notas exactas, validación de idioma/canto, escucha real y rendimiento RTX 3070. No declarar identidad vocal exacta.

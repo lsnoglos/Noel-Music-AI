@@ -30,3 +30,5 @@ El bootstrapper utiliza PowerShell y WinForms del sistema. Python 3.14.10 x64 se
 - pyminiaudio 1.73 (MIT), https://pypi.org/project/miniaudio/ ; decodificación local MP3/WAV.
 
 - DeepFilterNet2: https://github.com/Rikorose/DeepFilterNet ; pesos convertidos en audio.cpp commit 04a37f2e80ff2dbcdd84cc67848a970bd02a73e0. Descarga opcional, verificar condiciones de redistribución.
+
+- Qwen3-ASR-0.6B (Apache-2.0 original): https://huggingface.co/Qwen/Qwen3-ASR-0.6B ; audio.cpp GGUF Q8 optional, pinned revision 6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6 and SHA-256 from published LFS pointer.

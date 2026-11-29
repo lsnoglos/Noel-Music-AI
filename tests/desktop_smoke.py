@@ -100,7 +100,7 @@ def main():
                 assert studio.phrase_list.winfo_exists()
                 assert studio.save_voice_button.instate(["disabled"])
                 assert not studio.voice_list.curselection()
-                assert set(studio.voice_model_states)=={"tts","demucs","seed","denoise"}
+                assert set(studio.voice_model_states)=={"tts","demucs","seed","denoise","asr"}
                 assert "Heavy metal" in studio.genre["values"] and "Ópera" in studio.genre["values"]
                 assert "Música instrumental" not in studio.genre["values"]
                 from noel.voice_profiles import create_profile,save_pcm
@@ -134,6 +134,9 @@ def main():
                 studio.edit_mode.current(1)
                 studio.update_editor()
                 assert studio.repaint_box.winfo_manager()=="pack"
+                assert studio.edit_target_voice.instate(["readonly","!disabled"])
+                assert studio.lyric_segment_list.winfo_exists()
+                assert studio.residual_button.winfo_exists()
             except Exception as exc:
                 failures.append(exc)
             finally:
