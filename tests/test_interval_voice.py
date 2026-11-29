@@ -23,3 +23,27 @@ class IntervalVoiceTests(unittest.TestCase):
         a=array.array("h",[100]*24000)
         with self.assertRaises(ValueError):
             replace_vocal_pcm(a,a,array.array("h",[100]*10),8000,1,0,2)
+
+    def test_transcription_adapter(self):
+        from pathlib import Path
+        import tempfile
+        import threading
+        from unittest.mock import patch
+        from noel.voice_engine import transcribe_lyrics
+        from noel.voice_profiles import save_pcm
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            source=root/"source.wav"
+            save_pcm(source,array.array("h",[1000,-1000]*16000*2),16000,2)
+            def extract(root,models,mode,source,dest,kind,cancel):
+                import shutil
+                shutil.copyfile(source,dest)
+                return dest
+            # Stereo channels must not cancel when folded to mono.
+            save_pcm(source,array.array("h",[1000,1000,-1000,-1000]*16000),16000,2)
+            def cli(binary,args,cancel,log):
+                Path(args[args.index("--text-out")+1]).write_text("Prueba de letra",encoding="utf-8")
+                self.assertIn("qwen3_asr",args)
+            with patch("noel.voice_engine.binary",return_value=root/"audio.exe"),patch("noel.voice_engine.model_ready",return_value=True),patch("noel.voice_engine.extract_stem",side_effect=extract),patch("noel.voice_engine.run_cli",side_effect=cli):
+                result=transcribe_lyrics(root,root,"cpu",source,"es",threading.Event(),lambda s:None)
+            self.assertEqual(result,[{"start":0.0,"end":2.0,"text":"Prueba de letra"}])

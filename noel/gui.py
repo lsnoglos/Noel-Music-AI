@@ -548,6 +548,8 @@ class Studio:
         self.voice_speak_button.state(["disabled"])
         self.save_voice_button.state(["disabled"])
         self.replace_voice_button.state(["disabled"])
+        self.recognize_button.state(["disabled"])
+        self.residual_button.state(["disabled"])
         self.progress.configure(mode="determinate" if download else "indeterminate", value=0, maximum=100)
         self.progress.pack(side="right", padx=6)
         if not download:
@@ -674,6 +676,8 @@ class Studio:
                 self.voice_speak_button.state(["!disabled"])
                 self.refresh_phrases()
                 self.replace_voice_button.state(["!disabled"])
+                self.recognize_button.state(["!disabled"])
+                self.residual_button.state(["!disabled"])
                 self.status.set(text)
                 if self.action=="Detectando recursos":
                     callback=self.pending_hardware_action
@@ -1667,7 +1671,8 @@ class Studio:
         self.field_label(form,"Letra original (revisable)","Se recupera de canciones de la biblioteca; para audio externo pégala o escríbela. El reconocimiento automático es aproximado.")
         self.original_lyrics=tk.Text(form,height=4,wrap="word",background="white",foreground="#22243a")
         self.original_lyrics.pack(fill="x")
-        ttk.Button(form,text="✦ Reconocer letra automáticamente",command=self.recognize_editor_lyrics).pack(anchor="w",pady=3)
+        self.recognize_button=ttk.Button(form,text="✦ Reconocer letra automáticamente",command=self.recognize_editor_lyrics)
+        self.recognize_button.pack(anchor="w",pady=3)
         self.lyric_segment_list=tk.Listbox(form,height=4,exportselection=False,background="white",foreground="#22243a")
         self.lyric_segment_list.pack(fill="x")
         self.lyric_segment_list.bind("<<ListboxSelect>>",self.select_lyric_segment)
@@ -1739,6 +1744,7 @@ class Studio:
             "voice":"Crea música nueva usando un fragmento vocal autorizado de 1–30 segundos como referencia tímbrica. No garantiza la misma voz."
         }[mode])
         self.edit_target_voice.configure(state="readonly")
+        self.replace_voice_button.configure(text="Sustituir cantante del fragmento" if mode=="repaint" else "Sustituir cantante de toda la canción")
         self.edit_consent.set(False)
 
     def set_edit_source(self,path,lyrics=None,caption=None,display_name=None):
@@ -1808,7 +1814,7 @@ class Studio:
         self.set_edit_source(path,request.get("lyrics",""),request.get("caption",""))
 
     def recognize_editor_lyrics(self):
-        if self.busy or not self.edit_source:
+        if self.busy or not self.edit_source or self.recording.active:
             return
         if not self.edit_consent.get() and not messagebox.askyesno("Reconocer letra","¿Autorizas el procesamiento local de esta canción?"):
             return
