@@ -35,3 +35,7 @@ Laboratorio TTS: Qwen3-TTS 0.6B Q8 con SHA-256, transcripción opcional, frase d
 Reorganización de Mis voces: borrador antes de guardar, MP3/WAV, navegación de muestra, fragmento y separación opcional, historial de frases por perfil, instalaciones centralizadas. Pruebas físicas de grabación, TTS y extracción aún necesarias.
 
 Calidad vocal: DeepFilterNet2, ganancia relativa a voz original, comprobación cobertura aproximada, pasos SVC 50 y pistas conservadas. MP3 Editor experimental. Pendiente escucha A/B e inferencia real; evaluar SoulX-Singer-SVC y RVC antes de incorporar pesos adicionales. PR #13 de dependencias aún pendiente al iniciar este cambio.
+
+Nivelación de referencia y escucha previa, diagnóstico persistente para conversión fallida, ventana mayor y scroll auxiliar automático, botón de generación al pie, modelo de edición independiente. Pendiente inferencia y escucha; editor con transcripción temporal, extracción y reemplazo de cantante por intervalo requieren incrementos posteriores.
+
+Segundo incremento: pestañas de extracción HTDemucs y forma de onda con marcas; letra original manual/biblioteca. Falta ASR, alineación letra-tiempo y síntesis nueva sobre instrumental exacto, y conversión de perfil restringida al intervalo.

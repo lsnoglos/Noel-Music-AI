@@ -193,22 +193,43 @@ def balance_vocals(original,converted):
                          gain_db=20*math.log10(gain),active_window_coverage=coverage,
                          warning="Posibles fragmentos vocales ausentes; escucha las pistas separadas." if coverage<.85 else "")
 
+def normalize_reference(source,destination,trim_db=0):
+    """Level active speech without clipping; never recover absent signal by amplification."""
+    samples,rate,channels=read_pcm(source,30.5)
+    mono=resample(samples,rate,channels,48000,1)
+    dc=sum(mono)/len(mono)
+    values=[x-dc for x in mono]
+    peak=max(abs(x) for x in values)
+    levels=[math.sqrt(sum(x*x for x in values[a:a+9600])/max(1,len(values[a:a+9600])))
+            for a in range(0,len(values),9600)]
+    active=[x for x in levels if x>=max(20,max(levels,default=0)*.12)]
+    if peak<50 or not active:
+        raise ValueError("La referencia no contiene señal suficiente. Acércate al micrófono y vuelve a grabar.")
+    level=math.sqrt(sum(x*x for x in active)/len(active))
+    target=32768*10**((-20+float(trim_db))/20)
+    gain=min(16.,target/max(1,level),32768*10**(-2/20)/peak)
+    save_pcm(destination,array.array("h",(round(x*gain) for x in values)),48000,1)
+    return dict(gain_db=20*math.log10(gain),peak_dbfs=20*math.log10(peak*gain/32768),
+                active_rms_dbfs=20*math.log10(level*gain/32768),
+                clipping_fraction=sum(abs(x)>=32760 for x in mono)/len(mono))
+
 def denoise_reference(root,models,source,folder,cancel):
-    # DeepFilterNet2 is speech enhancement, not music mastering. Use CPU independently of ACE-Step.
     cli=binary(root,"cpu") or binary(root,"gpu")
     if not cli or not model_ready(models,"denoise"):
         raise ValueError("Instala DeepFilterNet2 y audio.cpp desde Modelos.")
-    samples,rate,channels=read_pcm(source,30.5)
     prepared=Path(folder)/"denoise-input.wav"
-    save_pcm(prepared,resample(samples,rate,channels,48000,1),48000,1)
+    normalize_reference(source,prepared)
     output=Path(folder)/"denoised.wav"
     run_cli(cli,["--task","s2s","--family","builtin_audio_utils",
                  "--model",model_path(models,"denoise").parent,"--load-option","utility=deepfilternet2",
                  "--backend","cpu","--audio",prepared,"--out",output,"--out-format","pcm16"],cancel,Path(folder)/"denoise.log")
     clean,rate,channels=read_pcm(output,30.5)
-    if rms(clean)<50:
-        raise ValueError("La limpieza produjo una señal demasiado baja; desactívala y prueba otra muestra.")
+    dry,_,_=read_pcm(prepared,30.5)
+    clean=resample(clean,rate,channels,48000,1)
+    if rms(clean)<max(20,rms(dry)*.025):
+        raise ValueError("DeepFilterNet2 eliminó casi toda la señal incluso tras nivelarla. Escucha sin limpieza y comprueba el micrófono.")
     return output
+
 
 def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=None,title=None):
     cli=binary(root,mode)
@@ -265,9 +286,11 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
         save_pcm(folder/"instrumental.wav",instrumental,44100,2)
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada")
+        stage("Preparando referencia vocal")
+        ref_level=normalize_reference(reference,folder/"reference-leveled.wav")
         stage("Convirtiendo canto con Seed-VC")
         converted=folder/"converted.wav"
-        run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),"--backend",backend,"--task-route","v1_svc","--audio",vocal,"--voice-ref",reference,"--out",converted,"--out-format","pcm16","--num-inference-steps","50","--request-option","f0_condition=true","--request-option","auto_f0_adjust=false"],cancel,Path(root)/"voice-conversion.log")
+        run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),"--backend",backend,"--task-route","v1_svc","--audio",vocal,"--voice-ref",folder/"reference-leveled.wav","--out",converted,"--out-format","pcm16","--num-inference-steps","50","--request-option","f0_condition=true","--request-option","auto_f0_adjust=false"],cancel,Path(root)/"voice-conversion.log")
         stage("Mezclando pistas")
         new_voice=load_stereo(converted)
         original_voice=load_stereo(vocal)
@@ -284,11 +307,24 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
                   editing=dict(mode="voice_conversion",source_sha256=hash_file(source),voice_profile_id=profile["id"],
                                voice_reference_sha256=profile["sha256"],reference_authorized=True,engine=TAG,
                                instrumental_sha256=hash_file(folder/"instrumental.wav"),separated_instrumental=True,
-                               voice_quality=quality,inference_steps=50)))
+                               voice_quality=quality,reference_level=ref_level,inference_steps=50)))
         write_json(folder/"display.json",{"title":(title or Path(source).stem)+" · "+profile["name"]})
         mixture.unlink()
         folder.rename(final)
         return dict(metrics,voice_warning=quality["warning"])
+    except InterruptedError:
+        raise
+    except Exception as exc:
+        diagnostics=runs/".voice-diagnostics"
+        diagnostics.mkdir(exist_ok=True)
+        failed=diagnostics/final.name
+        write_json(folder/"failure.json",{"error":str(exc),"source":str(source),"profile_id":profile.get("id")})
+        for name in ("voice-separation.log","voice-conversion.log"):
+            log=Path(root)/name
+            if log.is_file():
+                shutil.copyfile(log,folder/name)
+        folder.rename(failed)
+        raise RuntimeError(str(exc)+" · Pistas de diagnóstico locales: "+str(failed)) from exc
     finally:
         if folder.exists():
             shutil.rmtree(folder)
@@ -349,3 +385,51 @@ def isolate_reference(root,models,mode,source,folder,cancel):
     if len(matches)!=1:
         raise ValueError("No se encontró una pista vocal única.")
     return matches[0]
+
+
+def extract_stem(root,models,mode,source,destination,kind,cancel):
+    if kind not in ("vocals","instrumental"):
+        raise ValueError("Pista desconocida.")
+    cli=binary(root,mode)
+    if not cli or not model_ready(models,"demucs"):
+        raise ValueError("Instala HTDemucs en Modelos.")
+    with tempfile.TemporaryDirectory(prefix="noel-stems-") as tmp:
+        tmp=Path(tmp)
+        mixture=tmp/"mixture.wav"
+        save_pcm(mixture,load_stereo(source),44100,2)
+        stems=tmp/"stems"
+        stems.mkdir()
+        run_cli(cli,["--task","sep","--family","htdemucs","--model",model_path(models,"demucs"),
+                     "--backend","cpu" if mode=="cpu" else "cuda","--audio",mixture,"--out-dir",stems,"--out-format","pcm16"],cancel,Path(root)/"voice-separation.log")
+        def stem(name):
+            found=[p for p in stems.rglob("*.wav") if p.stem.lower()==name]
+            if len(found)!=1:
+                raise ValueError("No se encontró la pista "+name)
+            return found[0]
+        if cancel.is_set():
+            raise InterruptedError("Extracción cancelada")
+        if kind=="vocals":
+            result=load_stereo(stem("vocals"))
+        else:
+            result=array.array("i",load_stereo(stem("drums")))
+            for name in ("bass","other"):
+                other=load_stereo(stem(name))
+                if len(other)!=len(result):
+                    raise ValueError("Duraciones de pistas inconsistentes.")
+                for i,x in enumerate(other):
+                    result[i]+=x
+            gain=min(1.,32767/max(1,max(abs(min(result)),abs(max(result)))))
+            result=array.array("h",(round(x*gain) for x in result))
+        if cancel.is_set():
+            raise InterruptedError("Extracción cancelada")
+        destination=Path(destination)
+        with destination.open("xb") as stream:
+            try:
+                with wave.open(stream,"wb") as f:
+                    f.setparams((2,2,44100,0,"NONE","not compressed"))
+                    f.writeframes(result.tobytes())
+            except Exception:
+                stream.close()
+                destination.unlink(missing_ok=True)
+                raise
+        return destination

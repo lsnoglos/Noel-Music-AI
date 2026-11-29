@@ -40,7 +40,7 @@ class Studio:
         self.player = Player()
         self.w = window
         window.title("Noel Music AI")
-        window.geometry("1180x820")
+        window.geometry(f"{min(1380,window.winfo_screenwidth()-40)}x{min(1000,window.winfo_screenheight()-100)}")
         window.minsize(900, 650)
         self.events = queue.Queue()
         self.cancel = threading.Event()
@@ -75,6 +75,9 @@ class Studio:
         self.lyrics_default = self.paths.get("lyrics_model", "lm")
         if self.lyrics_default not in LYRIC_MODELS:
             self.lyrics_default = "lm"
+        self.editor_default=self.paths.get("editor_model",self.music_default)
+        if self.editor_default not in MUSIC:
+            self.editor_default=self.music_default
         self.models = Path(self.paths.get("models", RUNTIME / "models"))
         self.runs = Path(self.paths.get("runs", ROOT / "runs"))
         self.status = tk.StringVar(value="Preparado")
@@ -126,14 +129,14 @@ class Studio:
         split.columnconfigure(0, weight=1, uniform="studio")
         split.columnconfigure(1, weight=1, uniform="studio")
         split.rowconfigure(0, weight=1)
-        form_scroll = self.form_scroll = ScrollFrame(split)
+        form_scroll = self.form_scroll = ScrollFrame(split,auto_hide=True)
         form_scroll.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         form = form_scroll.inner
         workspace = self.workspace = ttk.Frame(split, padding=(8, 0))
         workspace.grid(row=0, column=1, sticky="nsew")
         workspace.pack_propagate(False)
-        self.generate_button = ttk.Button(workspace, text="✦ Generar canción", style="Accent.TButton", command=lambda:self.refresh_then(self.generate))
-        self.generate_button.pack(fill="x", pady=(0, 5))
+        self.generate_button = ttk.Button(workspace, text="✦ Generar canción", style="Generate.TButton", command=lambda:self.refresh_then(self.generate))
+        self.generate_button.pack(side="bottom",fill="x", pady=(7, 0))
         instrument_row = ttk.Frame(workspace)
         instrument_row.pack(fill="x")
         self.instrument_label = ttk.Label(instrument_row, text="Instrumentos",style="Field.TLabel",font=("Segoe UI",11,"bold"))
@@ -216,8 +219,12 @@ class Studio:
         self.copy_button = copy_button = ttk.Button(lyricbar, text="▣ Copiar", command=self.copy_lyrics, state="disabled")
         copy_button.pack(side="right", padx=4)
         tooltip(copy_button, "Copiar letra al portapapeles")
-        self.lyrics = tk.Text(form, height=6, wrap="word", font=("Segoe UI", 11), relief="flat")
-        self.lyrics.pack(fill="x")
+        lyric_frame=ttk.Frame(form)
+        lyric_frame.pack(fill="both",expand=True)
+        self.lyrics = tk.Text(lyric_frame, height=10, width=12, wrap="word", font=("Segoe UI", 11), relief="flat")
+        lyric_scroll=ttk.Scrollbar(lyric_frame,orient="vertical",command=self.lyrics.yview)
+        self.lyrics.configure(yscrollcommand=lambda a,b:self.auto_text_scroll(lyric_scroll,self.lyrics,a,b))
+        self.lyrics.pack(side="left",fill="both",expand=True)
         self.lyrics.bind("<<Modified>>",self.lyrics_changed)
         self.lyrics.edit_modified(False)
         ttk.Label(results, text="Tus generaciones", font=("Segoe UI", 16, "bold")).pack(anchor="w")
@@ -301,6 +308,9 @@ class Studio:
         self.music_setting.set(MUSIC[self.music_default])
         self.lyrics_setting = self.combo(settings, "Modelo de letras", list(LYRIC_MODELS.values()), "Se carga al componer letras, y se libera después.")
         self.lyrics_setting.set(LYRIC_MODELS[self.lyrics_default])
+        self.editor_setting=self.combo(settings,"Modelo de edición",list(MUSIC.values()),"Modelo ACE-Step utilizado en Cover y Repaint.")
+        self.editor_setting.set(MUSIC[self.editor_default])
+        ttk.Label(settings,text="Voz hablada: Qwen3-TTS 0.6B · Voz cantada: Seed-VC Q8 (únicos motores integrados)",wraplength=620,style="Field.TLabel").pack(anchor="w",pady=5)
         ttk.Button(settings, text="Guardar cambios", style="Accent.TButton", command=self.save_preferences).pack(anchor="w", pady=6)
         self.button(settings, "Alternar tema claro / oscuro", lambda: self.theme("Claro" if self.dark else "Oscuro"))
         self.button(settings, "Cambiar carpeta de modelos", lambda: self.folder("models"))
@@ -470,6 +480,8 @@ class Studio:
         self.style.configure("Nav.TButton", background="#392d66", foreground="#ffffff", padding=8)
         self.style.configure("ActiveNav.TButton", background="#cf137e", foreground="#ffffff", padding=8)
         self.style.configure("Accent.TButton", background="#c91382", foreground="#ffffff", padding=8)
+        self.style.configure("Generate.TButton",background="#da128f",foreground="#ffffff",padding=15,font=("Segoe UI",15,"bold"))
+        self.style.map("Generate.TButton",background=[("pressed","#a00c69"),("active","#ff65c5"),("disabled","#675268")])
         self.style.configure("Record.TButton",background="#c92535",foreground="#ffffff",padding=6)
         self.style.map("Record.TButton",background=[("active","#ee3a4a"),("disabled","#79434c")])
         self.style.configure("Instrument.TCheckbutton", font=("Segoe UI",9), padding=0, background=bg, foreground=fg)
@@ -499,6 +511,15 @@ class Studio:
         def lookup():
             self.events.put(("release", available()))
         self.run(lookup)
+
+    @staticmethod
+    def auto_text_scroll(scroll,widget,first,last):
+        scroll.set(first,last)
+        if float(first)>0 or float(last)<.999:
+            if not scroll.winfo_manager():
+                scroll.pack(side="right",fill="y",before=widget)
+        elif scroll.winfo_manager():
+            scroll.pack_forget()
 
     def combo(self, parent, label, values, explanation=""):
         self.field_label(parent, label, explanation)
@@ -586,11 +607,16 @@ class Studio:
                     path=voice_engine.model_path(self.models,key)
                     self.voice_model_states[key].configure(text=("✓ Instalado y verificado" if ok else "⚠ Requiere reparación" if path.exists() else "○ No descargado")+" · "+str(round(voice_engine.MODELS[key][1]/1e6))+" MB")
                 self.voice_runtime_status.configure(text="✓ Motor audio.cpp verificado" if ready else "Motor audio.cpp pendiente para el dispositivo seleccionado")
+            elif kind == "stem_result":
+                key,path=text
+                self.stem_results[key]=path
             elif kind == "editor_import":
                 path,name=text
                 self.set_edit_source(path,lyrics="",display_name=name)
             elif kind == "sample_ready":
                 self.set_voice_sample(*text)
+            elif kind == "prepared_info":
+                self.prepared_info.configure(text=text)
             elif kind == "draft_profile":
                 self.draft_profile,self.draft_signature=text
             elif kind == "speech_result":
@@ -668,6 +694,9 @@ class Studio:
                 self.spectrum.delete("all")
                 playing=self.player.send("status noelplayer mode")=="playing" and position<duration
                 self.sync_card_playback(self.playing_file if playing else None)
+                if self.playing_file==self.edit_source and self.edit_source:
+                    self.edit_cursor=position/1000
+                    self.draw_edit_wave()
                 if self.playing_file==self.voice_sample and self.voice_sample:
                     self.sample_cursor.set(position/1000)
                     self.sample_time.configure(text=f"{self.format_time(position)} / {self.format_time(duration)}")
@@ -1000,6 +1029,15 @@ class Studio:
         self.sample_clip_label=ttk.Label(form,text="Referencia: primeros 30 s.",wraplength=330)
         self.sample_clip_label.pack(anchor="w")
         ttk.Button(form,text="Usar fragmento desde el cursor",command=self.choose_sample_start).pack(anchor="w",pady=2)
+        self.voice_trim=tk.DoubleVar(value=0)
+        self.field_label(form,"Volumen de referencia","Nivel automático con margen de pico; permite ajustar el objetivo de -6 a +6 dB.")
+        ttk.Scale(form,from_=-6,to=6,variable=self.voice_trim).pack(fill="x")
+        self.prepared_info=ttk.Label(form,text="Sin muestra preparada",wraplength=320)
+        self.prepared_info.pack(anchor="w")
+        row=ttk.Frame(form)
+        row.pack(fill="x")
+        ttk.Button(row,text="Preparar / nivelar",command=lambda:self.speak_profile(prepare_only=True)).pack(side="left")
+        ttk.Button(row,text="▶ Escuchar preparada",command=self.play_prepared_voice).pack(side="left",padx=2)
         self.clean_sample=tk.BooleanVar(value=False)
         ttk.Checkbutton(form,text="Limpiar ruido de la referencia (DeepFilterNet2)",variable=self.clean_sample).pack(anchor="w")
         self.extract_sample=tk.BooleanVar(value=False)
@@ -1054,6 +1092,7 @@ class Studio:
         self.draft_temp=None
         self.draft_profile=None
         self.draft_signature=None
+        self.prepared_info.configure(text="Sin muestra preparada")
         self.save_voice_button.configure(state="disabled")
         self.refresh_phrases()
 
@@ -1077,6 +1116,7 @@ class Studio:
         self.voice_transcript.delete(0,"end")
         self.voice_consent.set(False)
         self.extract_sample.set(False)
+        self.voice_trim.set(0)
         self.voice_sample_label.configure(text="Graba o importa una referencia autorizada.")
         self.sample_clip_label.configure(text="Referencia: primeros 30 s.")
         self.voice_selection_changed()
@@ -1206,22 +1246,31 @@ class Studio:
         ttk.Button(frame,text="Cerrar",command=dialog.destroy).pack(pady=6)
         center_dialog(dialog,self.w)
 
-    def speak_profile(self):
+    def play_prepared_voice(self):
+        if self.draft_temp and self.draft_profile:
+            self.play_editor_file(voice_profiles.reference(Path(self.draft_temp.name),self.draft_profile))
+        else:
+            messagebox.showinfo("Mis voces","Prepara una muestra primero.")
+
+    def speak_profile(self,prepare_only=False):
         if self.busy or self.recording.active:
             return
-        profile=self.selected_profile(silent=True)
+        profile=None if prepare_only else self.selected_profile(silent=True)
+        if prepare_only and self.selected_profile(silent=True):
+            messagebox.showinfo("Mis voces","Pulsa Nueva voz y graba o importa una muestra para preparar.")
+            return
         if not profile and not self.voice_sample:
             messagebox.showinfo("Mis voces","Graba o importa una voz primero, o selecciona un perfil existente.")
             return
         text=self.voice_test_text.get("1.0","end").strip()
-        if not 1<=len(text)<=400:
+        if not prepare_only and not 1<=len(text)<=400:
             self.speech_status.configure(text="Escribe una frase de hasta 400 caracteres.")
             return
         if not profile and not self.voice_consent.get():
             messagebox.showinfo("Mis voces","Confirma la autorización de la muestra.")
             return
         mode=self.device_mode
-        if not self.require_voice_models(("tts",)):
+        if not prepare_only and not self.require_voice_models(("tts",)):
             return
         if not profile and self.extract_sample.get() and not self.require_voice_models(("demucs",)):
             return
@@ -1237,7 +1286,8 @@ class Studio:
         kind=self.voice_kind.get()
         transcript=self.voice_transcript.get().strip()
         clean=self.clean_sample.get()
-        signature=(source,start,extract,kind,transcript,clean)
+        trim=round(self.voice_trim.get(),1)
+        signature=(source,start,extract,kind,transcript,clean,trim)
         if not profile and signature!=self.draft_signature:
             self.stop_player()
             self.reset_draft()
@@ -1263,8 +1313,13 @@ class Studio:
                         if clean:
                             self.events.put(("stage","Limpiando ruido con DeepFilterNet2"))
                             clip=voice_engine.denoise_reference(RUNTIME,self.models,clip,tmp,self.cancel)
-                        current=voice_profiles.create_profile(root,clip,"Borrador",True,kind,transcript)
+                        leveled=tmp/"leveled.wav"
+                        report=voice_engine.normalize_reference(clip,leveled,trim)
+                        current=voice_profiles.create_profile(root,leveled,"Borrador",True,kind,transcript)
+                        self.events.put(("prepared_info",f"Nivel activo: {report['active_rms_dbfs']:.1f} dBFS · Pico: {report['peak_dbfs']:.1f} dBFS" + (" · Grabación saturada: conviene repetir." if report["clipping_fraction"]>.001 else "")))
                     self.events.put(("draft_profile",(current,signature)))
+            if prepare_only:
+                return "Muestra preparada; escúchala antes de generar una frase."
             self.events.put(("stage","Qwen3-TTS · sintetizando frase"))
             result=voice_engine.speak(RUNTIME,self.models,voice_profiles.reference(root,current),current,mode,text,language,self.cancel)
             self.events.put(("speech_result",(current["id"],result)))
@@ -1409,7 +1464,7 @@ class Studio:
         if not self.voice_consent.get():
             messagebox.showinfo("Mis voces","Confirma la autorización.")
             return
-        signature=(self.voice_sample,self.sample_start,self.extract_sample.get(),self.voice_kind.get(),self.voice_transcript.get().strip(),self.clean_sample.get())
+        signature=(self.voice_sample,self.sample_start,self.extract_sample.get(),self.voice_kind.get(),self.voice_transcript.get().strip(),self.clean_sample.get(),round(self.voice_trim.get(),1))
         if signature!=self.draft_signature:
             messagebox.showinfo("Mis voces","La referencia cambió. Genera una nueva prueba antes de guardar.")
             return
@@ -1548,36 +1603,65 @@ class Studio:
         self.run(work,"Conversión vocal")
 
     def build_editor(self, parent):
-        scroll = ScrollFrame(parent)
-        scroll.pack(fill="both", expand=True)
-        form=scroll.inner
-        ttk.Label(form,text="Editor musical",font=("Segoe UI",22,"bold")).pack(anchor="w")
-        ttk.Label(form,text="Experimenta con audio propio o autorizado. Todas las ediciones crean una nueva versión.",wraplength=650).pack(anchor="w",pady=6)
-        self.edit_mode=self.combo(form,"Operación",list(editor.MODES.values()),"Cover conserva referencias aproximadas; Repaint modifica un intervalo; referencia vocal orienta el timbre, no clona una identidad exacta.")
-        self.edit_mode.bind("<<ComboboxSelected>>",self.update_editor)
+        ttk.Label(parent,text="Editor musical",font=("Segoe UI",22,"bold")).pack(anchor="w")
+        ttk.Label(parent,text="Abre una canción propia o autorizada. El original no se sobrescribe.",wraplength=650).pack(anchor="w",pady=3)
         self.edit_source=None
+        self.edit_duration_seconds=0
+        self.edit_peaks=[]
+        self.edit_cursor=0.
+        self.stem_results={}
         self.edit_temp=None
         self.edit_result_path=None
-        row=ttk.Frame(form)
+        row=ttk.Frame(parent)
         row.pack(fill="x",pady=5)
         ttk.Button(row,text="Abrir MP3 / WAV",command=self.pick_edit_source).pack(side="left",padx=2)
         ttk.Button(row,text="Usar canción seleccionada",command=self.pick_library_source).pack(side="left",padx=2)
         ttk.Button(row,text="▶ Original",command=lambda:self.play_editor_file(self.edit_source)).pack(side="left",padx=2)
-        self.edit_source_label=ttk.Label(form,text="Sin audio de referencia",wraplength=650)
+        self.edit_source_label=ttk.Label(parent,text="Sin audio de referencia",wraplength=650)
         self.edit_source_label.pack(anchor="w")
+        self.edit_wave=tk.Canvas(parent,height=55,background="#25204b",highlightthickness=0)
+        self.edit_wave.pack(fill="x")
+        self.edit_wave.bind("<Configure>",lambda _:self.draw_edit_wave())
+        self.edit_wave.bind("<Button-1>",self.seek_edit_wave)
+        self.edit_clock=ttk.Label(parent,text="0:00 / 0:00")
+        self.edit_clock.pack(anchor="w")
+        self.edit_tabs=ttk.Notebook(parent)
+        self.edit_tabs.pack(fill="both",expand=True,pady=4)
+        modify=ttk.Frame(self.edit_tabs)
+        self.edit_tabs.add(modify,text="Modificar canción")
+        scroll=ScrollFrame(modify,auto_hide=True)
+        scroll.pack(fill="both",expand=True)
+        form=scroll.inner
+        for kind,label in (("instrumental","Extraer pista"),("vocals","Extraer voz")):
+            tab=ttk.Frame(self.edit_tabs,padding=10)
+            self.edit_tabs.add(tab,text=label)
+            ttk.Label(tab,text="Separa la grabación con HTDemucs. El resultado es una estimación, no una pista original de estudio.",wraplength=540).pack(anchor="w",pady=5)
+            ttk.Button(tab,text="↓ "+label+" · WAV",style="Accent.TButton",command=lambda k=kind:self.extract_editor_stem(k)).pack(fill="x",pady=5)
+            ttk.Button(tab,text="▶ Escuchar pista extraída",command=lambda k=kind:self.play_editor_file(self.stem_results.get(k))).pack(anchor="w")
+        self.edit_mode=self.combo(form,"Operación",list(editor.MODES.values()),"Cover conserva referencias aproximadas; Repaint modifica un intervalo; referencia vocal orienta el timbre, no garantiza identidad.")
+        self.edit_mode.bind("<<ComboboxSelected>>",self.update_editor)
         self.edit_explanation=ttk.Label(form,wraplength=650)
         self.edit_explanation.pack(anchor="w",pady=6)
         self.field_label(form,"Descripción musical","Describe el estilo a conservar o el nuevo arreglo.")
         self.edit_caption=ttk.Entry(form)
         self.edit_caption.insert(0,"Preserve the musical arrangement, rhythm, melody and vocal character of the reference")
         self.edit_caption.pack(fill="x")
-        self.field_label(form,"Letra nueva","Para editar un fragmento introduce la letra completa actualizada, incluyendo las partes no editadas.")
-        self.edit_lyrics=tk.Text(form,height=8,wrap="word")
+        self.field_label(form,"Letra original (revisable)","Se recupera de canciones de la biblioteca; para audio externo pégala o escríbela. Transcripción automática pendiente.")
+        self.original_lyrics=tk.Text(form,height=4,wrap="word",background="white",foreground="#22243a")
+        self.original_lyrics.pack(fill="x")
+        ttk.Button(form,text="Copiar original a letra de edición",command=self.copy_original_lyrics).pack(anchor="w")
+        self.field_label(form,"Letra actualizada","Repaint requiere la letra completa actualizada, incluyendo las partes que no cambian. No garantiza sincronía exacta.")
+        self.edit_lyrics=tk.Text(form,height=7,wrap="word")
         self.edit_lyrics.pack(fill="x")
-        self.edit_language=self.combo(form,"Idioma",list(LANGUAGES),"Idioma del canto.")
-        self.edit_model=self.combo(form,"Modelo",list(MUSIC.values()),"Turbo Q8 recomendado inicialmente; otras variantes experimentales.")
-        self.edit_model.set(MUSIC[self.music_default])
-        self.edit_target_voice=self.combo(form,"Voz guardada (opcional)",["Original / automática"],"Aplicar un perfil después de la edición. No se aplica a Repaint con PCM exacto.")
+        options=ttk.Frame(form)
+        options.pack(fill="x")
+        options.columnconfigure(0,weight=1,uniform="editopts")
+        options.columnconfigure(1,weight=1,uniform="editopts")
+        left,right=ttk.Frame(options),ttk.Frame(options)
+        left.grid(row=0,column=0,sticky="ew",padx=(0,4))
+        right.grid(row=0,column=1,sticky="ew")
+        self.edit_language=self.combo(left,"Idioma",list(LANGUAGES),"Idioma del canto.")
+        self.edit_target_voice=self.combo(right,"Voz guardada (opcional)",["Original / automática"],"Aplicar un perfil después de la edición. No se aplica a Repaint con PCM exacto.")
         self.cover_box=ttk.Frame(form)
         self.edit_fidelity=self.combo(self.cover_box,"Fidelidad a la referencia",list(editor.FIDELITY),"Alta favorece conservar la fuente, pero puede dificultar cambios de letra.")
         self.edit_fidelity.set("Equilibrada")
@@ -1592,6 +1676,10 @@ class Studio:
         self.edit_end=ttk.Entry(times,width=10)
         self.edit_end.insert(0,"10")
         self.edit_end.pack(side="left")
+        ttk.Button(times,text="Inicio ← cursor",command=lambda:self.mark_edit("start")).pack(side="left",padx=2)
+        ttk.Button(times,text="Fin ← cursor",command=lambda:self.mark_edit("end")).pack(side="left",padx=2)
+        self.edit_start.bind("<KeyRelease>",lambda _:self.draw_edit_wave())
+        self.edit_end.bind("<KeyRelease>",lambda _:self.draw_edit_wave())
         self.exact_pcm=tk.BooleanVar(value=True)
         ttk.Checkbutton(self.repaint_box,text="Conservar PCM exacto fuera del fragmento (48 kHz estéreo)",variable=self.exact_pcm).pack(anchor="w")
         self.voice_box=ttk.Frame(form)
@@ -1642,16 +1730,24 @@ class Studio:
                 self.stop_player()
             previous.unlink(missing_ok=True)
         self.edit_source=Path(path)
+        self.edit_duration_seconds=duration
+        self.edit_peaks=envelope(self.edit_source,200)
+        self.edit_cursor=0.
+        self.stem_results.clear()
         self.edit_consent.set(False)
         self.edit_source_label.configure(text=f"{display_name or self.edit_source.name} · {duration:.2f} s")
-        if lyrics is not None:
-            self.edit_lyrics.delete("1.0","end")
-            self.edit_lyrics.insert("1.0",lyrics)
+        self.original_lyrics.delete("1.0","end")
+        self.original_lyrics.insert("1.0",lyrics or "")
+        self.edit_lyrics.delete("1.0","end")
+        self.edit_lyrics.insert("1.0",lyrics or "")
         if caption:
             self.edit_caption.delete(0,"end")
             self.edit_caption.insert(0,caption)
         self.edit_end.delete(0,"end")
         self.edit_end.insert(0,str(min(10, duration)))
+        self.edit_start.delete(0,"end")
+        self.edit_start.insert(0,"0")
+        self.draw_edit_wave()
 
     def pick_edit_source(self):
         if self.busy or self.recording.active:
@@ -1686,6 +1782,66 @@ class Studio:
         request=manifest["request"]
         self.set_edit_source(path,request.get("lyrics",""),request.get("caption",""))
 
+    def copy_original_lyrics(self):
+        self.edit_lyrics.delete("1.0","end")
+        self.edit_lyrics.insert("1.0",self.original_lyrics.get("1.0","end-1c"))
+
+    def draw_edit_wave(self):
+        canvas=self.edit_wave
+        canvas.delete("all")
+        w,h=canvas.winfo_width(),canvas.winfo_height()
+        if not self.edit_duration_seconds or not self.edit_peaks:
+            return
+        try:
+            a,b=float(self.edit_start.get()),float(self.edit_end.get())
+            if 0<=a<b<=self.edit_duration_seconds:
+                canvas.create_rectangle(w*a/self.edit_duration_seconds,0,w*b/self.edit_duration_seconds,h,fill="#5c347f",outline="")
+        except ValueError:
+            pass
+        for i,peak in enumerate(self.edit_peaks):
+            x=w*i/len(self.edit_peaks)
+            canvas.create_line(x,h/2-peak*h*.45,x,h/2+peak*h*.45,fill="#e966bf")
+        x=w*self.edit_cursor/self.edit_duration_seconds
+        canvas.create_line(x,0,x,h,fill="white",width=2)
+        self.edit_clock.configure(text=f"{self.format_time(self.edit_cursor*1000)} / {self.format_time(self.edit_duration_seconds*1000)}")
+
+    def seek_edit_wave(self,event):
+        if not self.edit_source:
+            return
+        self.edit_cursor=max(0.,min(self.edit_duration_seconds,self.edit_duration_seconds*event.x/max(1,self.edit_wave.winfo_width())))
+        if self.playing_file==self.edit_source and self.player.opened:
+            self.seek(int(self.edit_cursor*1000))
+        self.draw_edit_wave()
+
+    def mark_edit(self,which):
+        if not self.edit_source:
+            return
+        field=self.edit_start if which=="start" else self.edit_end
+        field.delete(0,"end")
+        field.insert(0,f"{self.edit_cursor:.2f}")
+        self.draw_edit_wave()
+
+    def extract_editor_stem(self,kind):
+        if self.busy or not self.edit_source:
+            messagebox.showinfo("Editor musical","Abre primero una canción.")
+            return
+        if not messagebox.askyesno("Extraer pista","¿Confirmas que puedes procesar esta grabación?"):
+            return
+        if not self.require_voice_models(("demucs",)):
+            return
+        path=filedialog.asksaveasfilename(defaultextension=".wav",filetypes=[("Audio WAV","*.wav")])
+        if not path:
+            return
+        source,mode=self.edit_source,self.device_mode
+        if Path(path).exists():
+            messagebox.showinfo("Extraer pista","Elige un nombre nuevo; no se sobrescriben archivos.")
+            return
+        def work():
+            result=voice_engine.extract_stem(RUNTIME,self.models,mode,source,path,kind,self.cancel)
+            self.events.put(("stem_result",(kind,result)))
+            return "Pista extraída: "+str(result)
+        self.run(work,"Extracción de pista")
+
     def play_editor_file(self,path):
         if path is None or not path.is_file():
             messagebox.showinfo("Editor musical","Selecciona un audio o genera una versión.")
@@ -1710,7 +1866,7 @@ class Studio:
             messagebox.showinfo("Editor musical","Selecciona audio y confirma la autorización.")
             return
         mode=next(k for k,v in editor.MODES.items() if v==self.edit_mode.get())
-        model=next(k for k,v in MUSIC.items() if v==self.edit_model.get())
+        model=self.editor_default
         source=self.edit_source
         caption=self.edit_caption.get().strip()
         lyrics=self.edit_lyrics.get("1.0","end").strip()
@@ -1883,7 +2039,9 @@ class Studio:
         self.device_mode,self.music_default,self.lyrics_default = device,music,lyrics
         self.paths.update(device=device,music_model=music,lyrics_model=lyrics)
         write_json(self.config,self.paths)
-        self.edit_model.set(MUSIC[music])
+        self.editor_default=next(k for k,v in MUSIC.items() if v==self.editor_setting.get())
+        self.paths["editor_model"]=self.editor_default
+        write_json(self.config,self.paths)
         self.status.set("Preferencias guardadas. Los modelos se cargan cuando se necesitan.")
         self.inspect()
 

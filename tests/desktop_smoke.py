@@ -125,6 +125,12 @@ def main():
                 studio.show_page("Editor musical")
                 studio.set_edit_source(run/"song.wav","Hola","Demo")
                 assert studio.edit_source == run/"song.wav"
+                assert len(studio.edit_tabs.tabs())==3
+                assert studio.original_lyrics.get("1.0","end-1c")=="Hola"
+                assert not hasattr(studio,"edit_model")
+                studio.edit_cursor=.5
+                studio.mark_edit("start")
+                assert studio.edit_start.get()=="0.50"
                 studio.edit_mode.current(1)
                 studio.update_editor()
                 assert studio.repaint_box.winfo_manager()=="pack"
