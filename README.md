@@ -82,3 +82,6 @@ El actualizador incluye miniaudio en el wheelhouse y comprueba que esté importa
 
 ### Calidad vocal y MP3 en Editor
 DeepFilterNet2 opcional (9.4 MB; archivo fijado por commit y hash Git blob) limpia la referencia hablada mediante audio.cpp en CPU. La muestra original no se altera; la limpieza puede afectar timbre, por lo que se prueba antes de guardar. Seed-VC usa 50 pasos y F0 explícito; se compensa nivel vocal con RMS de ventanas activas, se guarda vocals-balanced.wav y se rechaza conversión casi silenciosa. No garantiza fidelidad. Editor importa MP3 mediante miniaudio a WAV PCM estéreo 48 kHz temporal; Repaint exacto conserva PCM decodificado, no bytes MP3. Requiere paquete con miniaudio.
+
+### Preparación vocal
+Nivelación automática antes de DeepFilterNet2 y después al preparar el perfil; ajuste de objetivo ±6 dB, margen de pico -2 dBFS y escucha de referencia preparada antes de generar. No recupera voz ausente. Las conversiones fallidas guardan pistas privadas en runs/.voice-diagnostics (pueden eliminarse manualmente); no aparecen como canciones. Editor usa su modelo ACE-Step predeterminado desde Configuración. Los motores vocales siguen siendo únicos y fijos. Transcripción automática y edición exacta de letra aún pendientes.

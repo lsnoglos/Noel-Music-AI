@@ -30,3 +30,5 @@ Arranque gráfico, entorno privado opcional, gestión de descargas, biblioteca m
 - Mis voces: flujo de prueba previo al guardado, importación MP3, historial persistente y modelos centralizados.
 
 - Limpieza opcional de referencia, mezcla vocal compensada, diagnóstico básico de cobertura e importación MP3 en Editor.
+
+- Preparación vocal con nivel seguro, control de ganancia y diagnóstico de errores; ajustes de interfaz y configuración de edición.
