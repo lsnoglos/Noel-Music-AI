@@ -272,7 +272,7 @@ class Studio:
         self.text_runtime_status.pack(anchor="w")
         ttk.Label(setup,text="Modelos de voz",font=("Segoe UI",15,"bold")).pack(anchor="w",pady=(16,4))
         self.voice_model_states={}
-        for key,label in (("tts","Qwen3-TTS 0.6B · voz hablada"),("demucs","HTDemucs Q8 · separación"),("seed","Seed-VC Q8 · conversión de canto")):
+        for key,label in (("tts","Qwen3-TTS 0.6B · voz hablada"),("demucs","HTDemucs Q8 · separación"),("seed","Seed-VC Q8 · conversión de canto"),("denoise","DeepFilterNet2 · limpieza de voz")):
             row=ttk.Frame(setup,padding=6)
             row.pack(fill="x")
             ttk.Label(row,text=label,style="Field.TLabel").pack(anchor="w")
@@ -586,6 +586,9 @@ class Studio:
                     path=voice_engine.model_path(self.models,key)
                     self.voice_model_states[key].configure(text=("✓ Instalado y verificado" if ok else "⚠ Requiere reparación" if path.exists() else "○ No descargado")+" · "+str(round(voice_engine.MODELS[key][1]/1e6))+" MB")
                 self.voice_runtime_status.configure(text="✓ Motor audio.cpp verificado" if ready else "Motor audio.cpp pendiente para el dispositivo seleccionado")
+            elif kind == "editor_import":
+                path,name=text
+                self.set_edit_source(path,lyrics="",display_name=name)
             elif kind == "sample_ready":
                 self.set_voice_sample(*text)
             elif kind == "draft_profile":
@@ -683,6 +686,8 @@ class Studio:
             self.discard_recording()
             if self.draft_temp:
                 self.draft_temp.cleanup()
+            if self.edit_temp:
+                self.edit_temp.cleanup()
             self.w.destroy()
             return
         if self.busy:
@@ -995,6 +1000,8 @@ class Studio:
         self.sample_clip_label=ttk.Label(form,text="Referencia: primeros 30 s.",wraplength=330)
         self.sample_clip_label.pack(anchor="w")
         ttk.Button(form,text="Usar fragmento desde el cursor",command=self.choose_sample_start).pack(anchor="w",pady=2)
+        self.clean_sample=tk.BooleanVar(value=False)
+        ttk.Checkbutton(form,text="Limpiar ruido de la referencia (DeepFilterNet2)",variable=self.clean_sample).pack(anchor="w")
         self.extract_sample=tk.BooleanVar(value=False)
         ttk.Checkbutton(form,text="Extraer voz si contiene música (HTDemucs)",variable=self.extract_sample).pack(anchor="w")
         # Hidden optional advanced setting, kept for accurate reference transcription.
@@ -1218,6 +1225,8 @@ class Studio:
             return
         if not profile and self.extract_sample.get() and not self.require_voice_models(("demucs",)):
             return
+        if not profile and self.clean_sample.get() and not self.require_voice_models(("denoise",)):
+            return
         if mode!="cpu" and not (self.hardware or {}).get("gpu"):
             messagebox.showinfo("Voz hablada","No se detectó NVIDIA. Selecciona CPU en Configuración.")
             return
@@ -1227,7 +1236,8 @@ class Studio:
         extract=self.extract_sample.get()
         kind=self.voice_kind.get()
         transcript=self.voice_transcript.get().strip()
-        signature=(source,start,extract,kind,transcript)
+        clean=self.clean_sample.get()
+        signature=(source,start,extract,kind,transcript,clean)
         if not profile and signature!=self.draft_signature:
             self.stop_player()
             self.reset_draft()
@@ -1250,6 +1260,9 @@ class Studio:
                         if extract:
                             self.events.put(("stage","Extrayendo voz de referencia"))
                             clip=voice_engine.isolate_reference(RUNTIME,self.models,mode,clip,tmp,self.cancel)
+                        if clean:
+                            self.events.put(("stage","Limpiando ruido con DeepFilterNet2"))
+                            clip=voice_engine.denoise_reference(RUNTIME,self.models,clip,tmp,self.cancel)
                         current=voice_profiles.create_profile(root,clip,"Borrador",True,kind,transcript)
                     self.events.put(("draft_profile",(current,signature)))
             self.events.put(("stage","Qwen3-TTS · sintetizando frase"))
@@ -1396,7 +1409,7 @@ class Studio:
         if not self.voice_consent.get():
             messagebox.showinfo("Mis voces","Confirma la autorización.")
             return
-        signature=(self.voice_sample,self.sample_start,self.extract_sample.get(),self.voice_kind.get(),self.voice_transcript.get().strip())
+        signature=(self.voice_sample,self.sample_start,self.extract_sample.get(),self.voice_kind.get(),self.voice_transcript.get().strip(),self.clean_sample.get())
         if signature!=self.draft_signature:
             messagebox.showinfo("Mis voces","La referencia cambió. Genera una nueva prueba antes de guardar.")
             return
@@ -1480,7 +1493,7 @@ class Studio:
 
     def replace_editor_voice(self):
         if self.busy or not self.edit_source or not self.edit_consent.get():
-            messagebox.showinfo("Editor musical","Selecciona un WAV y confirma la autorización.")
+            messagebox.showinfo("Editor musical","Selecciona un MP3 o WAV y confirma la autorización.")
             return
         profile=self.voice_profiles.get(self.edit_target_voice.get())
         if not profile:
@@ -1498,7 +1511,7 @@ class Studio:
             result=voice_engine.convert(RUNTIME,self.models,self.runs,source,voice_profiles.reference(self.voice_root,profile),
                                         profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request)
             self.events.put(("edited",result["version"]))
-            return "Nueva versión vocal guardada sin regenerar la música."
+            return "Nueva versión vocal guardada. "+result.get("voice_warning","")
         self.run(work,"Edición musical")
 
     def apply_existing_voice(self,library=False):
@@ -1543,10 +1556,11 @@ class Studio:
         self.edit_mode=self.combo(form,"Operación",list(editor.MODES.values()),"Cover conserva referencias aproximadas; Repaint modifica un intervalo; referencia vocal orienta el timbre, no clona una identidad exacta.")
         self.edit_mode.bind("<<ComboboxSelected>>",self.update_editor)
         self.edit_source=None
+        self.edit_temp=None
         self.edit_result_path=None
         row=ttk.Frame(form)
         row.pack(fill="x",pady=5)
-        ttk.Button(row,text="Abrir WAV",command=self.pick_edit_source).pack(side="left",padx=2)
+        ttk.Button(row,text="Abrir MP3 / WAV",command=self.pick_edit_source).pack(side="left",padx=2)
         ttk.Button(row,text="Usar canción seleccionada",command=self.pick_library_source).pack(side="left",padx=2)
         ttk.Button(row,text="▶ Original",command=lambda:self.play_editor_file(self.edit_source)).pack(side="left",padx=2)
         self.edit_source_label=ttk.Label(form,text="Sin audio de referencia",wraplength=650)
@@ -1616,15 +1630,20 @@ class Studio:
             self.edit_target_voice.current(0)
         self.edit_consent.set(False)
 
-    def set_edit_source(self,path,lyrics=None,caption=None):
+    def set_edit_source(self,path,lyrics=None,caption=None,display_name=None):
         try:
             _,duration,_=editor.read_wav(path)
         except Exception as exc:
             messagebox.showerror("Editor musical",str(exc))
             return
+        previous=self.edit_source
+        if previous and self.edit_temp and previous.parent==Path(self.edit_temp.name) and previous!=Path(path):
+            if self.playing_file==previous:
+                self.stop_player()
+            previous.unlink(missing_ok=True)
         self.edit_source=Path(path)
         self.edit_consent.set(False)
-        self.edit_source_label.configure(text=f"{self.edit_source.name} · {duration:.2f} s")
+        self.edit_source_label.configure(text=f"{display_name or self.edit_source.name} · {duration:.2f} s")
         if lyrics is not None:
             self.edit_lyrics.delete("1.0","end")
             self.edit_lyrics.insert("1.0",lyrics)
@@ -1635,11 +1654,25 @@ class Studio:
         self.edit_end.insert(0,str(min(10, duration)))
 
     def pick_edit_source(self):
-        if self.busy:
+        if self.busy or self.recording.active:
             return
-        path=filedialog.askopenfilename(filetypes=[("WAV PCM","*.wav")])
-        if path:
+        path=filedialog.askopenfilename(filetypes=[("Audio MP3 / WAV","*.mp3 *.wav")])
+        if not path:
+            return
+        if Path(path).suffix.lower()==".wav":
             self.set_edit_source(path)
+            return
+        if self.edit_temp is None:
+            self.edit_temp=tempfile.TemporaryDirectory(prefix="noel-editor-")
+        target=Path(self.edit_temp.name)/(secrets.token_hex(8)+".wav")
+        def work():
+            try:
+                voice_profiles.import_audio(path,target,sample_rate=48000,min_seconds=1)
+            except ImportError as exc:
+                raise RuntimeError("Falta miniaudio. Aplica el paquete oficial de actualización con ui-wheels.") from exc
+            self.events.put(("editor_import",(target,Path(path).name)))
+            return "MP3 importado como WAV PCM; el archivo original no se modificó."
+        self.run(work,"Importación de audio")
 
     def pick_library_source(self):
         if self.busy:
@@ -1708,7 +1741,7 @@ class Studio:
                 except (InterruptedError, OSError, ValueError, RuntimeError) as exc:
                     raise type(exc)("La edición original se guardó; no se completó la conversión vocal: "+str(exc)) from exc
             self.events.put(("edited",result["version"]))
-            return "Versión editada guardada."
+            return "Versión editada guardada. "+result.get("voice_warning","")
         self.run(work,"Edición musical")
 
     def update_copy_button(self):
@@ -2238,7 +2271,7 @@ class Studio:
                 except (InterruptedError, OSError, ValueError, RuntimeError) as exc:
                     raise type(exc)("La canción original se guardó; no se completó la conversión vocal: "+str(exc)) from exc
             self.events.put(("song", (f"{title or 'Nueva canción'} · {result['actual_seconds']:.0f} s · lista para escuchar", result["version"])))
-            return "Canción guardada · " + result["version"]
+            return "Canción guardada · " + result["version"] + (" · "+result["voice_warning"] if result.get("voice_warning") else "")
         self.run(work, "Generación")
 
 

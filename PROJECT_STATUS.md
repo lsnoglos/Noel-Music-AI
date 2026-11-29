@@ -33,3 +33,5 @@ Mis voces: perfil de referencia local, grabación/importación WAV, selección e
 Laboratorio TTS: Qwen3-TTS 0.6B Q8 con SHA-256, transcripción opcional, frase de prueba y exportación WAV; géneros ampliados y condicionamiento estructurado. Pendiente inferencia real, compatibilidad CPU/CUDA, seguimiento de tipos vocales (niño/tenor/etc.) y comparación perceptual.
 
 Reorganización de Mis voces: borrador antes de guardar, MP3/WAV, navegación de muestra, fragmento y separación opcional, historial de frases por perfil, instalaciones centralizadas. Pruebas físicas de grabación, TTS y extracción aún necesarias.
+
+Calidad vocal: DeepFilterNet2, ganancia relativa a voz original, comprobación cobertura aproximada, pasos SVC 50 y pistas conservadas. MP3 Editor experimental. Pendiente escucha A/B e inferencia real; evaluar SoulX-Singer-SVC y RVC antes de incorporar pesos adicionales. PR #13 de dependencias aún pendiente al iniciar este cambio.
