@@ -125,3 +125,9 @@ class QualityTests(unittest.TestCase):
             self.assertFalse((root/"out.wav").exists())
             report=json.loads((root/"svc-chunks"/"windows.json").read_text())
             self.assertEqual(report[0]["status"],"failed_f0")
+
+    def test_quality_presets_keep_pitch_conditioning(self):
+        from noel.voice_engine import SVC_QUALITY
+        self.assertEqual(SVC_QUALITY["Equilibrada"],(50,.7))
+        self.assertEqual(SVC_QUALITY["Suave (experimental)"],(50,.5))
+        self.assertEqual(SVC_QUALITY["Detallada (experimental)"],(70,.7))

@@ -138,6 +138,13 @@ def main():
                 assert studio.repaint_box.winfo_manager()=="pack"
                 assert studio.edit_target_voice.instate(["readonly","!disabled"])
                 assert studio.lyric_segment_list.winfo_exists()
+                studio.lyric_segments=[{"start":0.,"end":1.,"text":"Hola"}]
+                studio.lyric_segment_list.insert("end","0–1 · Hola")
+                studio.lyric_segment_list.selection_set(0)
+                studio.select_lyric_segment()
+                assert studio.edit_lyrics.get("1.0","end-1c")=="Hola"
+                assert studio.edit_start.get()=="0.00"
+                assert studio.edit_end.get()=="1.00"
                 assert not studio.residual_button.winfo_manager()
                 assert not studio.replace_voice_button.winfo_manager()
                 with patch("noel.gui.messagebox.askokcancel",return_value=True):

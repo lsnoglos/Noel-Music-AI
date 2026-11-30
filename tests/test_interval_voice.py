@@ -47,3 +47,9 @@ class IntervalVoiceTests(unittest.TestCase):
             with patch("noel.voice_engine.binary",return_value=root/"audio.exe"),patch("noel.voice_engine.model_ready",return_value=True),patch("noel.voice_engine.extract_stem",side_effect=extract),patch("noel.voice_engine.run_cli",side_effect=cli):
                 result=transcribe_lyrics(root,root,"cpu",source,"es",threading.Event(),lambda s:None)
             self.assertEqual(result,[{"start":0.0,"end":2.0,"text":"Prueba de letra"}])
+
+    def test_residual_recovers_missing_instrument(self):
+        from noel.voice_engine import instrumental_residual
+        original=array.array("h",[1700,-1500])
+        vocal=array.array("h",[1500,-1500])
+        self.assertEqual(list(instrumental_residual(original,vocal)),[200,0])
