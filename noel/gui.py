@@ -2417,6 +2417,11 @@ class Studio:
             warning += "\nModelos pendientes de descargar o cargar: " + ", ".join(missing)
         if lyrics in TEXT_BASES and not (text_engine.runtime_dir(RUNTIME,device)/"llama-server.exe").is_file():
             warning += "\nEl motor de letras Qwen para el procesador elegido todavía debe instalarse desde Modelos."
+        selected_svc=self.svc_setting.get()
+        if voice_engine.svc_model_key(selected_svc)=="seed_f16":
+            warning += "\nSeed-VC F16 es experimental; puede agotar RAM o VRAM."
+            if not voice_engine.model_path(self.models,"seed_f16").is_file():
+                warning += "\nDescarga Seed-VC F16 desde Modelos antes de convertir canto."
         if warning.strip() and not messagebox.askyesno("Guardar configuración", warning.strip()+"\n\n¿Guardar de todos modos?"):
             return
         self.advice_seen.clear()

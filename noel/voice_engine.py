@@ -763,7 +763,7 @@ def transcribe_lyrics(root,models,mode,source,language,cancel,stage,precise=Fals
                 words=json.loads(words_path.read_text("utf-8"))
                 results.extend(group_aligned_words(words,a/16000,(b-a)/16000))
             elif text:
-                results.append(dict(start=a/16000,end=b/16000,text=text,aligned=False))
+                results.append(dict(start=a/16000,end=b/16000,text=text))
         stage("Reconocimiento por bloques · 100%")
         if not results:
             raise ValueError("No se reconoció letra. Comprueba la pista vocal.")

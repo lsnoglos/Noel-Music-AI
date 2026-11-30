@@ -150,3 +150,25 @@ class QualityTests(unittest.TestCase):
         self.assertAlmostEqual(result[1]["end"],11.5)
         with self.assertRaises(ValueError):
             group_aligned_words(words,10.,1.)
+
+    def test_f16_route_uses_correct_model_and_steps(self):
+        import threading
+        from unittest.mock import patch
+        from noel.voice_engine import convert_svc_chunks
+        from noel.voice_profiles import save_pcm,read_pcm
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            source=root/"source.wav"
+            save_pcm(source,array.array("h",[1000,-1000]*44100),44100,1)
+            calls=[]
+            def simulated(cli,args,cancel,log):
+                calls.append(args)
+                pcm,rate,ch=read_pcm(args[args.index("--audio")+1])
+                save_pcm(args[args.index("--out")+1],pcm,rate,ch)
+            with patch("noel.voice_engine.run_cli",side_effect=simulated):
+                report=convert_svc_chunks(root/"cli.exe",root,"cpu",source,source,root/"out.wav",root,threading.Event(),lambda _:None,"Máxima fidelidad F16 (prueba D)")
+            self.assertEqual(len(calls),1)
+            self.assertTrue(str(calls[0][calls[0].index("--model")+1]).endswith("seed-vc-mlx-f16.gguf"))
+            self.assertEqual(calls[0][calls[0].index("--num-inference-steps")+1],"70")
+            self.assertIn("f0_condition=true",calls[0])
+            self.assertEqual(report[0]["model"],"seed_f16")
