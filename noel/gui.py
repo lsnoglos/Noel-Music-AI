@@ -303,16 +303,33 @@ class Studio:
         ttk.Button(setup, text="Instalar motor Qwen (llama.cpp)", command=self.install_text_runtime).pack(anchor="w", pady=8)
         self.text_runtime_status = ttk.Label(setup, text="Motor de letras independiente · instalación opcional", wraplength=600)
         self.text_runtime_status.pack(anchor="w")
-        ttk.Label(setup,text="Modelos de voz",font=("Segoe UI",15,"bold")).pack(anchor="w",pady=(16,4))
         self.voice_model_states={}
-        for key,label in (("tts","Qwen3-TTS 0.6B · voz hablada"),("demucs","HTDemucs Q8 · separación"),("seed","Seed-VC Q8 · conversión de canto"),("denoise","DeepFilterNet2 · limpieza de voz"),("asr","Qwen3-ASR 0.6B · reconocer letras")):
-            row=ttk.Frame(setup,padding=6)
-            row.pack(fill="x")
-            ttk.Label(row,text=label,style="Field.TLabel").pack(anchor="w")
-            state=ttk.Label(row,text="Comprobando…")
-            state.pack(anchor="w")
-            self.voice_model_states[key]=state
-            ttk.Button(row,text="↓ Descargar / verificar",command=lambda k=key:self.install_voice_components(k)).pack(anchor="w")
+        self.voice_save_buttons={}
+        groups=[
+            ("Clonación de voz hablada",[("tts","Qwen3-TTS 0.6B Q8","Genera frases habladas con perfiles guardados.")]),
+            ("Conversión de voz cantada",[("seed","Seed-VC Q8","Predeterminado · Equilibrada y pruebas A/B."),("seed_f16","Seed-VC F16","Opcional · pruebas C/D · mayor memoria; compatibilidad pendiente.")]),
+            ("Separación de instrumentos y voz",[("demucs","HTDemucs Q8","Predeterminado · creación, edición, reconocimiento y extracción."),("roformer","BS-RoFormer ep368 Q8","Experimental · Extraer pista y Extraer voz; solapamiento configurable.")]),
+            ("Reconocimiento y sincronización de letras",[("asr","Qwen3-ASR 0.6B Q8","Reconoce letra en fragmentos de 10 segundos."),("aligner","Qwen3-ForcedAligner 0.6B Q8","Opcional · alinea palabras con audio y agrupa frases; precisión en canto experimental.")]),
+            ("Limpieza y reparación de voz",[("denoise","DeepFilterNet2","Reduce ruido de las referencias vocales.")])]
+        for heading,entries in groups:
+            ttk.Label(setup,text=heading,font=("Segoe UI",15,"bold")).pack(anchor="w",pady=(16,4))
+            for key,label,detail in entries:
+                row=ttk.Frame(setup,padding=6)
+                row.pack(fill="x")
+                ttk.Label(row,text=label,style="Field.TLabel").pack(anchor="w")
+                ttk.Label(row,text=detail,wraplength=600).pack(anchor="w")
+                state=ttk.Label(row,text="Comprobando…")
+                state.pack(anchor="w")
+                self.voice_model_states[key]=state
+                controls=ttk.Frame(row)
+                controls.pack(fill="x")
+                ttk.Button(controls,text="↓ Descargar / verificar",command=lambda k=key:self.install_voice_components(k)).pack(side="left",padx=2)
+                ttk.Button(controls,text="↑ Cargar modelo",command=lambda k=key:self.transfer_voice_model(k,False)).pack(side="left",padx=2)
+                save=ttk.Button(controls,text="↓ Guardar copia",command=lambda k=key:self.transfer_voice_model(k,True),state="disabled")
+                save.pack(side="left",padx=2)
+                self.voice_save_buttons[key]=save
+        ttk.Label(setup,text="Edición musical",font=("Segoe UI",15,"bold")).pack(anchor="w",pady=(16,4))
+        ttk.Label(setup,text="Cover y Repaint reutilizan los modelos ACE-Step de Generación musical. Selección en Configuración; no requieren otro archivo.",wraplength=600).pack(anchor="w")
         self.voice_runtime_status=ttk.Label(setup,text="Motor audio.cpp")
         self.voice_runtime_status.pack(anchor="w")
         settings_scroll = ScrollFrame(settings)
@@ -336,9 +353,9 @@ class Studio:
         self.lyrics_setting.set(LYRIC_MODELS[self.lyrics_default])
         self.editor_setting=self.combo(settings,"Modelo de edición",list(MUSIC.values()),"Modelo ACE-Step utilizado en Cover y Repaint.")
         self.editor_setting.set(MUSIC[self.editor_default])
-        self.svc_setting=self.combo(settings,"Calidad de voz cantada",list(voice_engine.SVC_QUALITY),"Equilibrada mantiene 50 pasos. Suave reduce guidance; Detallada usa 70 pasos. Ambas son pruebas, no garantizan mejor voz.")
+        self.svc_setting=self.combo(settings,"Calidad de voz cantada",list(voice_engine.SVC_QUALITY),"Equilibrada Q8: 50 pasos/0.7. Suave A: Q8 50/0.5. Detallada B: Q8 70/0.7. F16 C: 50/0.7 y D: 70/0.7. Opciones experimentales.")
         self.svc_setting.set(self.svc_quality)
-        ttk.Label(settings,text="Voz hablada: Qwen3-TTS 0.6B · Voz cantada: Seed-VC Q8 (únicos motores integrados)",wraplength=620,style="Field.TLabel").pack(anchor="w",pady=5)
+        ttk.Label(settings,text="Voz hablada: Qwen3-TTS 0.6B · Voz cantada: Seed-VC Q8 o F16, según calidad seleccionada.",wraplength=620,style="Field.TLabel").pack(anchor="w",pady=5)
         ttk.Button(settings, text="Guardar cambios", style="Accent.TButton", command=self.save_preferences).pack(anchor="w", pady=6)
         self.button(settings, "Alternar tema claro / oscuro", lambda: self.theme("Claro" if self.dark else "Oscuro"))
         self.button(settings, "Cambiar carpeta de modelos", lambda: self.folder("models"))
@@ -644,6 +661,7 @@ class Studio:
                 for key,ok in states.items():
                     path=voice_engine.model_path(self.models,key)
                     self.voice_model_states[key].configure(text=("✓ Instalado y verificado" if ok else "⚠ Requiere reparación" if path.exists() else "○ No descargado")+" · "+str(round(voice_engine.MODELS[key][1]/1e6))+" MB")
+                    self.voice_save_buttons[key].configure(state="normal" if ok else "disabled")
                 self.voice_runtime_status.configure(text="✓ Motor audio.cpp verificado" if ready else "Motor audio.cpp pendiente para el dispositivo seleccionado")
             elif kind == "lyrics_recognized":
                 source,segments=text
@@ -652,7 +670,7 @@ class Studio:
                     self.lyric_segments=segments
                     self.lyric_segment_list.delete(0,"end")
                     for item in segments:
-                        self.lyric_segment_list.insert("end",f"{item['start']:.0f}–{item['end']:.0f} s · {item['text'][:100]}")
+                        self.lyric_segment_list.insert("end",f"{item['start']:.2f}–{item['end']:.2f} s · {item['text'][:100]}")
                     self.original_lyrics.delete("1.0","end")
                     self.original_lyrics.insert("1.0","\n".join(item["text"] for item in segments))
                     self.original_lyrics.pack_forget()
@@ -1589,11 +1607,36 @@ class Studio:
             except (OSError,ValueError) as exc:
                 messagebox.showerror("Voces",str(exc))
 
+    def transfer_voice_model(self,key,export=False):
+        if self.busy:
+            return
+        name,size,digest,_=voice_engine.MODELS[key]
+        installed=voice_engine.model_path(self.models,key)
+        if export:
+            folder=filedialog.askdirectory(title="Guardar copia de "+Path(name).name)
+            if not folder:
+                return
+            source,destination=installed,Path(folder)/Path(name).name
+        else:
+            chosen=filedialog.askopenfilename(title="Cargar "+Path(name).name,filetypes=[("Modelo","*"+Path(name).suffix)])
+            if not chosen:
+                return
+            source,destination=Path(chosen),installed
+        if source.resolve()==destination.resolve():
+            return
+        if destination.exists() and not messagebox.askyesno("Modelo","¿Reemplazar el archivo si la copia es válida?",parent=self.w):
+            return
+        def work():
+            voice_engine.copy_verified_weight(source,destination,size,digest,self.cancel,
+                lambda n:self.events.put(("progress",(Path(name).name,n,size))))
+            return "Modelo copiado y verificado."
+        self.run(work,"Guardar modelo" if export else "Cargar modelo",download=True)
+
     def install_voice_components(self,purpose="singing"):
         if self.busy or self.recording.active:
             return
         mode=self.device_mode
-        keys=(purpose,) if purpose in voice_engine.MODELS else voice_engine.SINGING_KEYS
+        keys=(purpose,) if purpose in voice_engine.MODELS else voice_engine.singing_keys(self.svc_quality)
         total=sum(voice_engine.MODELS[k][1] for k in keys)+sum(x[1] for x in voice_engine.ASSETS[voice_engine.kind(mode)])
         if not messagebox.askyesno("Componentes vocales",f"Descargar desde Hugging Face y GitHub hasta {total/1e9:.2f} GB para {DEVICES[mode]}? Se verifican los archivos. Modelos de terceros sujetos a sus licencias."):
             return
@@ -1607,8 +1650,8 @@ class Studio:
 
     def voice_precheck(self):
         mode=self.device_mode
-        if not voice_engine.binary(RUNTIME,mode,verify=False) or not all(voice_engine.model_path(self.models,k).is_file() for k in voice_engine.SINGING_KEYS):
-            messagebox.showinfo("Voces","Instala primero HTDemucs, Seed-VC y audio.cpp desde Modelos.")
+        if not voice_engine.binary(RUNTIME,mode,verify=False) or not all(voice_engine.model_path(self.models,k).is_file() for k in voice_engine.singing_keys(self.svc_quality)):
+            messagebox.showinfo("Voces","Instala HTDemucs y "+("Seed-VC F16" if voice_engine.svc_model_key(self.svc_quality)=="seed_f16" else "Seed-VC Q8")+" y audio.cpp desde Modelos.")
             self.show_page("Modelos")
             return False
         info=self.hardware or {}
@@ -1616,6 +1659,8 @@ class Studio:
         if mode!="cpu" and not gpu:
             messagebox.showinfo("Voces","No se detectó NVIDIA. Ajusta el procesador en Configuración.")
             self.show_page("Configuración")
+            return False
+        if voice_engine.svc_model_key(self.svc_quality)=="seed_f16" and not messagebox.askyesno("Seed-VC F16","F16 es experimental y consume más memoria. Prueba primero 15–30 segundos. No se cambiará automáticamente a Q8. ¿Continuar?",parent=self.w):
             return False
         if mode=="cpu" or (gpu.get("free_mib") or 0)<6000 or (info.get("ram_available") or 0)<6*2**30:
             return messagebox.askyesno("Recursos de conversión vocal","La conversión puede tardar mucho o agotar memoria. Recomendamos una prueba de 15–30 segundos. ¿Continuar?")
@@ -1699,6 +1744,8 @@ class Studio:
         self.edit_cursor=0.
         self.stem_results={}
         self.stem_labels={}
+        self.stem_separator={}
+        self.stem_precision={}
         self.stem_temp=None
         self.selected_lyric_index=None
         self.lyric_segments=[]
@@ -1754,7 +1801,9 @@ class Studio:
         row.pack(fill="x",pady=5)
         self.recognize_button=ttk.Button(row,text="✦ Reconocer letra",command=self.recognize_editor_lyrics)
         self.recognize_button.pack(side="left")
-        ttk.Label(row,text="Marcas aproximadas · 10 s").pack(side="left",padx=5)
+        self.asr_mode=ttk.Combobox(row,values=("Rápido · 10 s","Preciso · palabras y frases"),state="readonly",width=26)
+        self.asr_mode.set("Rápido · 10 s")
+        self.asr_mode.pack(side="left",padx=5,fill="x",expand=True)
         self.original_lyrics=tk.Text(form,height=4,width=12,wrap="word",background="white",foreground="#22243a")
         self.lyric_segment_list=tk.Listbox(form,height=6,width=12,exportselection=False,background="white",foreground="#22243a",selectbackground="#e9d7f3",selectforeground="#22243a")
         self.lyric_segment_list.bind("<<ListboxSelect>>",self.select_lyric_segment)
@@ -1841,6 +1890,14 @@ class Studio:
         label=ttk.Label(parent,text="Sin audio cargado")
         label.pack(anchor="w",pady=8)
         self.stem_labels[kind]=label
+        self.stem_separator[kind]=self.combo(parent,"Modelo de separación",list(voice_engine.SEPARATORS),"HTDemucs es el predeterminado. BS-RoFormer es experimental.")
+        self.stem_separator[kind].set("HTDemucs Q8")
+        self.stem_precision[kind]=self.combo(parent,"Precisión BS-RoFormer",list(voice_engine.ROFORMER_PRECISION),"Solo BS-RoFormer: más solapamientos pueden mejorar las transiciones, con más tiempo.")
+        self.stem_precision[kind].set("Alta (4)")
+        self.stem_precision[kind].configure(state="disabled")
+        def update_precision(_=None):
+            self.stem_precision[kind].configure(state="readonly" if voice_engine.SEPARATORS[self.stem_separator[kind].get()]=="roformer" else "disabled")
+        self.stem_separator[kind].bind("<<ComboboxSelected>>",update_precision)
         if kind=="instrumental":
             self.stem_method=self.combo(parent,"Reconstrucción instrumental",["Separar instrumentos","Conservar mezcla menos voz"],"La segunda opción resta la voz estimada del original. Puede conservar sonidos suaves, pero también restos vocales.")
         ttk.Button(parent,text="✦ "+title,style="Generate.TButton",command=lambda:self.extract_editor_stem(kind)).pack(fill="x",pady=10)
@@ -2012,16 +2069,21 @@ class Studio:
             return
         if not messagebox.askokcancel("Autorización","Confirmo que tengo permiso para reconocer la letra de esta canción.",parent=self.w):
             return
-        if not self.require_voice_models(("demucs","asr")):
+        precise=self.asr_mode.get().startswith("Preciso")
+        if not self.require_voice_models(("demucs","asr","aligner") if precise else ("demucs","asr")):
             return
         if self.original_lyrics.get("1.0","end-1c").strip() and not messagebox.askyesno("Reconocer letra","¿Reemplazar el texto original editable con el reconocimiento?"):
             return
         source=self.edit_source
         language=LANGUAGES[self.edit_language.get()][0]
+        if precise and (not language or language=="auto"):
+            messagebox.showinfo("Reconocimiento","Selecciona el idioma de la canción.",parent=self.w)
+            return
+        device=self.device_mode
         def work():
-            result=voice_engine.transcribe_lyrics(RUNTIME,self.models,self.device_mode,source,language,self.cancel,lambda s:self.events.put(("stage",s)))
+            result=voice_engine.transcribe_lyrics(RUNTIME,self.models,device,source,language,self.cancel,lambda s:self.events.put(("stage",s)),precise=precise)
             self.events.put(("lyrics_recognized",(source,result)))
-            return "Letra reconocida. Revisa los errores y las marcas aproximadas."
+            return "Letra reconocida. Revisa los errores y las marcas "+("alineadas (experimentales)." if precise else "aproximadas.")
         self.run(work,"Reconocimiento de letra")
 
     def select_lyric_segment(self,_=None):
@@ -2040,7 +2102,7 @@ class Studio:
                 return
         item=self.lyric_segments[index]
         self.selected_lyric_index=index
-        self.edit_line_label.configure(text=f"Nueva letra · {item['start']:.1f}–{item['end']:.1f} s (aprox.)")
+        self.edit_line_label.configure(text=f"Nueva letra · {item['start']:.2f}–{item['end']:.2f} s "+("(alineación experimental)" if item.get("aligned") else "(aprox.)"))
         self.edit_lyrics.delete("1.0","end")
         self.edit_lyrics.insert("1.0",item["text"])
         self.edit_mode.set(editor.MODES["repaint"])
@@ -2133,7 +2195,9 @@ class Studio:
             return
         if not messagebox.askokcancel("Autorización","Confirmo que tengo permiso para procesar esta grabación.",parent=self.w):
             return
-        if not self.require_voice_models(("demucs",)):
+        separator=voice_engine.SEPARATORS[self.stem_separator[kind].get()]
+        overlap=voice_engine.ROFORMER_PRECISION[self.stem_precision[kind].get()]
+        if not self.require_voice_models((separator,)):
             return
         source,mode=self.edit_source,self.device_mode
         if self.stem_temp is None:
@@ -2141,7 +2205,7 @@ class Studio:
         path=Path(self.stem_temp.name)/(secrets.token_hex(8)+".wav")
         method="residual" if kind=="instrumental" and self.stem_method.get()=="Conservar mezcla menos voz" else "stems"
         def work():
-            result=voice_engine.extract_stem(RUNTIME,self.models,mode,source,path,kind,self.cancel,method=method)
+            result=voice_engine.extract_stem(RUNTIME,self.models,mode,source,path,kind,self.cancel,method=method,separator=separator,overlap=overlap)
             self.events.put(("stem_result",(kind,result)))
             return "Extracción lista para escuchar o exportar."
         self.run(work,"Extracción de pista")
