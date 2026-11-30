@@ -20,6 +20,7 @@ TAG="v0.9.6"
 RELEASE="https://github.com/0xShug0/audio.cpp/releases/download/"+TAG+"/"
 HF="https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/"
 SINGING_KEYS=("demucs","seed")
+SVC_QUALITY={"Equilibrada":(50,.7),"Suave (experimental)":(50,.5),"Detallada (experimental)":(70,.7)}
 MODELS={
     "asr":("Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf",1151279968,"5c53bbb9a6b2ade85c16c290c560658ca18b78a23c323378528f1f945683fcbe","6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6"),
     "denoise":("DeepFilterNet2/deepfilternet2.safetensors",9368328,"git:d2a4fe4e5dbb1a51f9ec41162460ce82ca4667a6","04a37f2e80ff2dbcdd84cc67848a970bd02a73e0"),
@@ -256,8 +257,9 @@ def svc_signal_stats(samples,rate,channels=1):
     return {"peak_pcm16":peak,"rms_pcm16":rms(samples),"max_20ms_rms_pcm16":max_block_rms,
             "near_silent":peak<=256 and max_block_rms<=32}
 
-def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,stage):
+def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,stage,quality="Equilibrada"):
     """External overlap-add workaround; logs and intermediate WAVs remain local."""
+    steps,guidance=SVC_QUALITY[quality]
     rate=44100
     source_pcm=load_stereo(source)
     windows=list(svc_windows(len(source_pcm)//2,rate))
@@ -280,7 +282,7 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
         mono=resample(chunk,rate,2,rate,1)
         save_pcm(input_path,mono,rate,1)
         stats=svc_signal_stats(mono,rate)
-        entry={"start_s":a/rate,"end_s":b/rate,"signal":stats,"status":"pending"}
+        entry={"start_s":a/rate,"end_s":b/rate,"signal":stats,"status":"pending","steps":steps,"guidance":guidance}
         report.append(entry)
         write_json(parts/"windows.json",report)
         log=parts/f"{i:03d}.log"
@@ -295,7 +297,7 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
                 run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),
                              "--backend",backend,"--task-route","v1_svc","--audio",input_path,
                              "--voice-ref",reference,"--out",target,"--out-format","pcm16",
-                             "--num-inference-steps","50","--request-option","f0_condition=true",
+                             "--num-inference-steps",str(steps),"--request-option",f"inference_guidance_scale={guidance}","--request-option","f0_condition=true",
                              "--request-option","auto_f0_adjust=false"],cancel,log)
             except RuntimeError as exc:
                 entry["status"]="failed"
@@ -335,7 +337,7 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
     write_json(parts/"windows.json",report)
     return report
 
-def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=None,title=None):
+def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=None,title=None,quality_mode="Equilibrada"):
     cli=binary(root,mode)
     if cancel.is_set():
         raise InterruptedError("Conversión cancelada")
@@ -394,7 +396,7 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
         ref_level=normalize_reference(reference,folder/"reference-leveled.wav")
         stage("Convirtiendo canto con Seed-VC")
         converted=folder/"converted.wav"
-        windows=convert_svc_chunks(cli,models,backend,vocal,folder/"reference-leveled.wav",converted,folder,cancel,stage)
+        windows=convert_svc_chunks(cli,models,backend,vocal,folder/"reference-leveled.wav",converted,folder,cancel,stage,quality_mode)
         stage("Mezclando pistas")
         new_voice=load_stereo(converted)
         original_voice=load_stereo(vocal)
@@ -411,7 +413,7 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
                   editing=dict(mode="voice_conversion",source_sha256=hash_file(source),voice_profile_id=profile["id"],
                                voice_reference_sha256=profile["sha256"],reference_authorized=True,engine=TAG,
                                instrumental_sha256=hash_file(folder/"instrumental.wav"),separated_instrumental=True,
-                               voice_quality=quality,reference_level=ref_level,inference_steps=50,svc_windows=windows)))
+                               voice_quality=quality,reference_level=ref_level,inference_steps=SVC_QUALITY[quality_mode][0],guidance=SVC_QUALITY[quality_mode][1],svc_quality=quality_mode,svc_windows=windows)))
         write_json(folder/"display.json",{"title":(title or Path(source).stem)+" · "+profile["name"]})
         mixture.unlink()
         folder.rename(final)
@@ -581,7 +583,7 @@ def replace_vocal_pcm(source,old_voice,new_voice,rate,channels,start,end):
         raise ValueError("La mezcla del fragmento saturaría demasiado. No se guardó.")
     return output,dict(clipped_samples=clipped,pcm_outside_exact=True,fade_ms=1000*fade/rate)
 
-def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage,start,end,request=None):
+def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage,start,end,request=None,quality_mode="Equilibrada"):
     cli=binary(root,mode)
     if not cli or not all(model_ready(models,k) for k in SINGING_KEYS):
         raise ValueError("Instala HTDemucs y Seed-VC en Modelos.")
@@ -608,7 +610,7 @@ def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage
         normalize_reference(reference,ref)
         converted=tmp/"converted.wav"
         stage("Convirtiendo únicamente el fragmento")
-        windows=convert_svc_chunks(cli,models,"cpu" if mode=="cpu" else "cuda",clip_path,ref,converted,tmp,cancel,stage)
+        windows=convert_svc_chunks(cli,models,"cpu" if mode=="cpu" else "cuda",clip_path,ref,converted,tmp,cancel,stage,quality_mode)
         balanced,quality=balance_vocals(load_stereo(clip_path),load_stereo(converted))
         replacement=resample(balanced,44100,2,rate,channels)
         mixed,report=replace_vocal_pcm(original,old,replacement,rate,channels,start,end)

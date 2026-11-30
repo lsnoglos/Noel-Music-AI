@@ -76,6 +76,9 @@ class Studio:
         self.lyrics_default = self.paths.get("lyrics_model", "lm")
         if self.lyrics_default not in LYRIC_MODELS:
             self.lyrics_default = "lm"
+        self.svc_quality=self.paths.get("svc_quality","Equilibrada")
+        if self.svc_quality not in voice_engine.SVC_QUALITY:
+            self.svc_quality="Equilibrada"
         self.editor_default=self.paths.get("editor_model",self.music_default)
         if self.editor_default not in MUSIC:
             self.editor_default=self.music_default
@@ -333,6 +336,8 @@ class Studio:
         self.lyrics_setting.set(LYRIC_MODELS[self.lyrics_default])
         self.editor_setting=self.combo(settings,"Modelo de edición",list(MUSIC.values()),"Modelo ACE-Step utilizado en Cover y Repaint.")
         self.editor_setting.set(MUSIC[self.editor_default])
+        self.svc_setting=self.combo(settings,"Calidad de voz cantada",list(voice_engine.SVC_QUALITY),"Equilibrada mantiene 50 pasos. Suave reduce guidance; Detallada usa 70 pasos. Ambas son pruebas, no garantizan mejor voz.")
+        self.svc_setting.set(self.svc_quality)
         ttk.Label(settings,text="Voz hablada: Qwen3-TTS 0.6B · Voz cantada: Seed-VC Q8 (únicos motores integrados)",wraplength=620,style="Field.TLabel").pack(anchor="w",pady=5)
         ttk.Button(settings, text="Guardar cambios", style="Accent.TButton", command=self.save_preferences).pack(anchor="w", pady=6)
         self.button(settings, "Alternar tema claro / oscuro", lambda: self.theme("Claro" if self.dark else "Oscuro"))
@@ -643,6 +648,7 @@ class Studio:
             elif kind == "lyrics_recognized":
                 source,segments=text
                 if self.edit_source==source:
+                    self.selected_lyric_index=None
                     self.lyric_segments=segments
                     self.lyric_segment_list.delete(0,"end")
                     for item in segments:
@@ -1619,7 +1625,7 @@ class Studio:
         source=self.runs/result["version"]/"song.wav"
         request=json.loads(source.with_name("version.json").read_text("utf-8"))["request"]
         return voice_engine.convert(RUNTIME,self.models,self.runs,source,voice_profiles.reference(self.voice_root,profile),
-                                    profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request,title)
+                                    profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request,title,quality_mode=self.svc_quality)
 
     def replace_editor_voice(self):
         if self.busy or not self.edit_source or not self.edit_consent.get():
@@ -1647,7 +1653,7 @@ class Studio:
                 return
         def work():
             args=(RUNTIME,self.models,self.runs,source,voice_profiles.reference(self.voice_root,profile),profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)))
-            result=voice_engine.convert_interval(*args,*interval,request) if interval else voice_engine.convert(*args,request)
+            result=voice_engine.convert_interval(*args,*interval,request,quality_mode=self.svc_quality) if interval else voice_engine.convert(*args,request,quality_mode=self.svc_quality)
             self.events.put(("edited",result["version"]))
             return "Nueva versión vocal guardada. "+result.get("voice_warning","")
         self.run(work,"Edición musical")
@@ -1680,7 +1686,7 @@ class Studio:
             return
         def work():
             result=voice_engine.convert(RUNTIME,self.models,self.runs,source,voice_profiles.reference(self.voice_root,profile),
-                                        profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request,title)
+                                        profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request,title,quality_mode=self.svc_quality)
             self.events.put(("song",("Conversión vocal lista",result["version"])))
             return "Nueva versión vocal guardada."
         self.run(work,"Conversión vocal")
@@ -2023,6 +2029,8 @@ class Studio:
         if not selected:
             return
         index=selected[0]
+        if index==self.selected_lyric_index:
+            return
         if self.selected_lyric_index is not None and self.selected_lyric_index!=index:
             previous=self.edit_lyrics.get("1.0","end-1c").strip()
             original=self.lyric_segments[self.selected_lyric_index]["text"]
@@ -2075,7 +2083,7 @@ class Studio:
                 self.events.put(("stage","Generando la nueva interpretación experimental"))
                 result=editor.edit_song(engine,props,self.runs,source,"repaint",caption,lyrics,language,model,
                                         secrets.randbelow(2**31),fidelity,start,end,30,True,False)
-            final=voice_engine.remix_edited_vocal(RUNTIME,self.models,self.runs,source,self.runs/result["version"]/"song.wav",self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics})
+            final=voice_engine.remix_edited_vocal(RUNTIME,self.models,self.runs,source,self.runs/result["version"]/"song.wav",self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics},quality_mode=self.svc_quality)
             self.events.put(("edited",final["version"]))
             return "Versión experimental guardada; escucha la voz y el acompañamiento."
         self.run(work,"Edición musical")
@@ -2353,6 +2361,8 @@ class Studio:
         write_json(self.config,self.paths)
         self.editor_default=next(k for k,v in MUSIC.items() if v==self.editor_setting.get())
         self.paths["editor_model"]=self.editor_default
+        self.svc_quality=self.svc_setting.get()
+        self.paths["svc_quality"]=self.svc_quality
         write_json(self.config,self.paths)
         self.status.set("Preferencias guardadas. Los modelos se cargan cuando se necesitan.")
         self.inspect()
@@ -2742,7 +2752,7 @@ class Studio:
         language = LANGUAGES[self.language.get()][0]
         def work():
             with self.engine_session(music=model) as (engine, props):
-                self.events.put(("stage", "Generando música · fase 1 de "+("3" if profile else "2")))
+                self.events.put(("stage", "Generando música · motor sin porcentaje disponible"))
                 with PeakMonitor() as monitor:
                     result = render(engine, props, self.runs, caption, lyrics, seconds, seed, model, language)
                 write_json(self.runs/result["version"]/"performance.json",
@@ -2755,7 +2765,7 @@ class Studio:
                     result=self.apply_voice_result(result,profile,title)
                 except (InterruptedError, OSError, ValueError, RuntimeError) as exc:
                     raise type(exc)("La canción original se guardó; no se completó la conversión vocal: "+str(exc)) from exc
-            self.events.put(("stage","Guardando canción · 100%"))
+            self.events.put(("stage","Canción guardada · 100%"))
             self.events.put(("song", (f"{title or 'Nueva canción'} · {result['actual_seconds']:.0f} s · lista para escuchar", result["version"])))
             return "Canción guardada · " + result["version"] + (" · "+result["voice_warning"] if result.get("voice_warning") else "")
         self.run(work, "Generación")
