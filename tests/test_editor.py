@@ -57,3 +57,13 @@ class EditorTests(unittest.TestCase):
     def test_no_consent(self):
         with self.assertRaisesRegex(ValueError,"autorización"):
             edit_song(Mock(),{},Path("."),Path("missing"),"voice","pop","Hola","es","dit",42)
+
+    def test_fade_preserves_exterior(self):
+        original=wav(b"\x01\x02\x03\x04")
+        changed=wav(b"\x04\x03\x02\x01")
+        result=exact_outside(original,changed,.5,1.5,fade_ms=40)
+        with wave.open(io.BytesIO(result)) as f:
+            pcm=f.readframes(f.getnframes())
+        self.assertEqual(pcm[:24000*4],b"\x01\x02\x03\x04"*24000)
+        self.assertEqual(pcm[72000*4:],b"\x01\x02\x03\x04"*24000)
+        self.assertEqual(pcm[24000*4:24001*4],b"\x01\x02\x03\x04")

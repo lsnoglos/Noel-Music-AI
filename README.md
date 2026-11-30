@@ -90,3 +90,5 @@ Editor: forma de onda y cursor comunes, pestañas Modificar canción, Extraer pi
 
 ### Pruebas de edición vocal
 Qwen3-ASR 0.6B Q8 (~1.15 GB) opcional reconoce la voz separada en bloques de 20 s con marcas aproximadas, no palabra a palabra; corregir texto manualmente. En Repaint, Sustituir cantante utiliza solo el intervalo y conserva muestras PCM fuera de él. La opción experimental de letra sobre acompañamiento original separa la voz de una edición ACE-Step y reemplaza la voz estimada en la mezcla original, sin garantizar identidad vocal ni melodía. No se regenera el acompañamiento residual, pero la separación puede contener errores. Usar grabaciones autorizadas. Los pesos son opcionales y no se descargan automáticamente.
+
+Conversión larga: ventanas Seed-VC de hasta 22 s con 2 s de solapamiento; es una mitigación externa, no un port exacto de Python. Cobertura por energía de 95 %, no prueba inteligibilidad. WAV y logs por ventana locales. Repaint conserva exterior PCM y funde 40 ms dentro del tramo. Pendiente validar audio y GPU reales.
