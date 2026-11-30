@@ -57,6 +57,8 @@ class QualityTests(unittest.TestCase):
                 original.extend(array.array("h",[n,n,-n,-n])* (44100*11//2))
             source=root/"source.wav"
             save_pcm(source,original,44100,2)
+            ref=root/"reference.wav"
+            save_pcm(ref,original[:44100*2],44100,2)
             calls=[]
             def simulated(cli,args,cancel,log):
                 path=args[args.index("--audio")+1]
@@ -68,7 +70,7 @@ class QualityTests(unittest.TestCase):
                     stereo.extend((s,s))
                 save_pcm(args[args.index("--out")+1],stereo,rate,2)
             with patch("noel.voice_engine.run_cli",side_effect=simulated):
-                report=convert_svc_chunks(root/"cli.exe",root,"cpu",source,source,root/"out.wav",root,threading.Event(),lambda _:None)
+                report=convert_svc_chunks(root/"cli.exe",root,"cpu",source,ref,root/"out.wav",root,threading.Event(),lambda _:None)
             self.assertEqual(len(calls),2)
             self.assertTrue(all(1<=n<=22 for n in calls))
             actual,rate,channels=read_pcm(root/"out.wav")
