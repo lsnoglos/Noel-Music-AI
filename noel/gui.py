@@ -2083,7 +2083,7 @@ class Studio:
                 self.events.put(("stage","Generando la nueva interpretación experimental"))
                 result=editor.edit_song(engine,props,self.runs,source,"repaint",caption,lyrics,language,model,
                                         secrets.randbelow(2**31),fidelity,start,end,30,True,False)
-            final=voice_engine.remix_edited_vocal(RUNTIME,self.models,self.runs,source,self.runs/result["version"]/"song.wav",self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics},quality_mode=self.svc_quality)
+            final=voice_engine.remix_edited_vocal(RUNTIME,self.models,self.runs,source,self.runs/result["version"]/"song.wav",self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics})
             self.events.put(("edited",final["version"]))
             return "Versión experimental guardada; escucha la voz y el acompañamiento."
         self.run(work,"Edición musical")
@@ -2211,7 +2211,7 @@ class Studio:
                 try:
                     if mode=="repaint":
                         edited=self.runs/result["version"]/"song.wav"
-                        result=voice_engine.convert_interval(RUNTIME,self.models,self.runs,edited,voice_profiles.reference(self.voice_root,profile),profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics})
+                        result=voice_engine.convert_interval(RUNTIME,self.models,self.runs,edited,voice_profiles.reference(self.voice_root,profile),profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics},quality_mode=self.svc_quality)
                     else:
                         result=self.apply_voice_result(result,profile)
                 except (InterruptedError, OSError, ValueError, RuntimeError) as exc:
