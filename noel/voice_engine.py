@@ -248,6 +248,14 @@ def svc_windows(total,rate=44100):
             break
         start=end-overlap
 
+def svc_signal_stats(samples,rate,channels=1):
+    """Conservative near-silence gate, not a singing or F0 detector."""
+    block=max(1,round(rate*.020))*channels
+    peak=max((abs(x) for x in samples),default=0)
+    max_block_rms=max((rms(samples,i,i+block) for i in range(0,len(samples),block)),default=0.)
+    return {"peak_pcm16":peak,"rms_pcm16":rms(samples),"max_20ms_rms_pcm16":max_block_rms,
+            "near_silent":peak<=256 and max_block_rms<=32}
+
 def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,stage):
     """External overlap-add workaround; logs and intermediate WAVs remain local."""
     rate=44100
@@ -257,6 +265,11 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
     parts.mkdir(exist_ok=True)
     merged=array.array("h")
     report=[]
+    ref_samples,ref_rate,ref_channels=read_pcm(reference,30.5)
+    ref_stats=svc_signal_stats(ref_samples,ref_rate,ref_channels)
+    write_json(parts/"reference-signal.json",ref_stats)
+    if ref_stats["near_silent"]:
+        raise ValueError("La referencia vocal está prácticamente en silencio. Escucha o vuelve a grabar el perfil.")
     for i,(a,b) in enumerate(windows):
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada")
@@ -264,17 +277,38 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
         chunk=source_pcm[a*2:b*2]
         input_path=parts/f"{i:03d}-input.wav"
         target=parts/f"{i:03d}-output.wav"
-        save_pcm(input_path,resample(chunk,rate,2,rate,1),rate,1)
-        if max(abs(min(chunk)),abs(max(chunk)))==0:
+        mono=resample(chunk,rate,2,rate,1)
+        save_pcm(input_path,mono,rate,1)
+        stats=svc_signal_stats(mono,rate)
+        entry={"start_s":a/rate,"end_s":b/rate,"signal":stats,"status":"pending"}
+        report.append(entry)
+        write_json(parts/"windows.json",report)
+        log=parts/f"{i:03d}.log"
+        if stats["near_silent"]:
+            stage(f"Fragmento {i+1}/{len(windows)} sin voz detectable · conservando pausa")
             rendered=array.array("h",[0])*len(chunk)
             save_pcm(target,rendered,rate,2)
+            log.write_text("Omitido: señal por debajo del umbral conservador de silencio. No se ejecutó Seed-VC.\n",encoding="utf-8")
+            entry["status"]="skipped_near_silence"
         else:
-            run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),
-                         "--backend",backend,"--task-route","v1_svc","--audio",input_path,
-                         "--voice-ref",reference,"--out",target,"--out-format","pcm16",
-                         "--num-inference-steps","50","--request-option","f0_condition=true",
-                         "--request-option","auto_f0_adjust=false"],cancel,parts/f"{i:03d}.log")
+            try:
+                run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),
+                             "--backend",backend,"--task-route","v1_svc","--audio",input_path,
+                             "--voice-ref",reference,"--out",target,"--out-format","pcm16",
+                             "--num-inference-steps","50","--request-option","f0_condition=true",
+                             "--request-option","auto_f0_adjust=false"],cancel,log)
+            except RuntimeError as exc:
+                entry["status"]="failed"
+                if log.is_file() and "requires voiced F0 values" in log.read_text(encoding="utf-8",errors="replace"):
+                    entry["status"]="failed_f0"
+                    write_json(parts/"windows.json",report)
+                    raise RuntimeError(f"Seed-VC no detectó F0 en el fragmento {i+1} o la referencia vocal. "
+                                       "Se conserva la canción original; escucha ambos WAV de diagnóstico. "
+                                       "No se desactivó la afinación.") from exc
+                write_json(parts/"windows.json",report)
+                raise
             rendered=load_stereo(target)
+            entry["status"]="converted"
         expected=(b-a)*2
         delta=len(rendered)-expected
         if abs(delta)>round(rate*.10)*2:
@@ -292,7 +326,8 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
                 pos=a*2+k
                 merged[pos]=round(merged[pos]*(1-w)+rendered[k]*w)
         merged.extend(rendered[shared:])
-        report.append({"start_s":a/rate,"end_s":b/rate,"duration_delta_s":delta/2/rate})
+        entry["duration_delta_s"]=delta/2/rate
+        write_json(parts/"windows.json",report)
     if len(merged)!=len(source_pcm):
         raise RuntimeError("La unión vocal no conserva la duración.")
     save_pcm(output,merged,rate,2)
