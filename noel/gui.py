@@ -4,6 +4,7 @@ import secrets
 from contextlib import contextmanager
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -596,6 +597,13 @@ class Studio:
                 self.w.after(200, lambda: self.confirm_install(asset))
             elif kind == "stage":
                 self.stage = text
+                pct=re.search(r" · (\d+)%$",text)
+                self.progress.stop()
+                if pct:
+                    self.progress.configure(mode="determinate",value=int(pct.group(1)))
+                else:
+                    self.progress.configure(mode="indeterminate",value=0)
+                    self.progress.start(12)
             elif kind == "hardware":
                 self.hardware = text
                 self.update_hardware_summary(text)
@@ -641,11 +649,19 @@ class Studio:
                         self.lyric_segment_list.insert("end",f"{item['start']:.0f}–{item['end']:.0f} s · {item['text'][:100]}")
                     self.original_lyrics.delete("1.0","end")
                     self.original_lyrics.insert("1.0","\n".join(item["text"] for item in segments))
-                    self.original_lyrics.pack(fill="x",before=self.lyric_frame)
+                    self.original_lyrics.pack_forget()
                     self.lyric_segment_list.pack(fill="x",before=self.lyric_frame)
+                    self.lyric_segment_list.selection_set(0)
+                    self.select_lyric_segment()
             elif kind == "stem_result":
                 key,path=text
+                previous=self.stem_results.get(key)
+                if previous and previous!=path:
+                    if self.playing_file==previous:
+                        self.stop_player()
+                    previous.unlink(missing_ok=True)
                 self.stem_results[key]=path
+                self.stem_labels[key].configure(text="Resultado listo · "+key)
             elif kind == "editor_import":
                 path,name=text
                 self.set_edit_source(path,lyrics="",display_name=name)
@@ -763,6 +779,8 @@ class Studio:
                 self.draft_temp.cleanup()
             if self.edit_temp:
                 self.edit_temp.cleanup()
+            if self.stem_temp:
+                self.stem_temp.cleanup()
             self.w.destroy()
             return
         if self.busy:
@@ -1675,6 +1693,8 @@ class Studio:
         self.edit_cursor=0.
         self.stem_results={}
         self.stem_labels={}
+        self.stem_temp=None
+        self.selected_lyric_index=None
         self.lyric_segments=[]
         self.edit_temp=None
         self.edit_result_path=None
@@ -1728,14 +1748,15 @@ class Studio:
         row.pack(fill="x",pady=5)
         self.recognize_button=ttk.Button(row,text="✦ Reconocer letra",command=self.recognize_editor_lyrics)
         self.recognize_button.pack(side="left")
-        ttk.Button(row,text="Copiar a edición",command=self.copy_original_lyrics).pack(side="left",padx=3)
+        ttk.Label(row,text="Marcas aproximadas · 10 s").pack(side="left",padx=5)
         self.original_lyrics=tk.Text(form,height=4,width=12,wrap="word",background="white",foreground="#22243a")
-        self.lyric_segment_list=tk.Listbox(form,height=3,width=12,exportselection=False,background="white",foreground="#22243a")
+        self.lyric_segment_list=tk.Listbox(form,height=6,width=12,exportselection=False,background="white",foreground="#22243a",selectbackground="#e9d7f3",selectforeground="#22243a")
         self.lyric_segment_list.bind("<<ListboxSelect>>",self.select_lyric_segment)
-        self.field_label(form,"Letra para editar","Introduce la letra completa actualizada para Repaint.")
+        self.edit_line_label=ttk.Label(form,text="Letra nueva · selecciona un fragmento para editarlo",style="Field.TLabel")
+        self.edit_line_label.pack(anchor="w",pady=3)
         lyric_frame=ttk.Frame(form)
         lyric_frame.pack(fill="both",expand=True)
-        self.edit_lyrics=tk.Text(lyric_frame,height=9,width=12,wrap="word",background="white",foreground="#22243a")
+        self.edit_lyrics=tk.Text(lyric_frame,height=5,width=12,wrap="word",background="white",foreground="#22243a",insertbackground="#22243a")
         scrollbar=ttk.Scrollbar(lyric_frame,command=self.edit_lyrics.yview)
         self.edit_lyrics.configure(yscrollcommand=lambda a,b:self.auto_text_scroll(scrollbar,self.edit_lyrics,a,b))
         self.edit_lyrics.pack(side="left",fill="both",expand=True)
@@ -1797,6 +1818,11 @@ class Studio:
             "voice":"Crea música nueva con referencia vocal de 1–30 s; el timbre es aproximado."
         }[mode])
         self.edit_consent.set(False)
+        if mode!="repaint" and self.selected_lyric_index is not None:
+            self.selected_lyric_index=None
+            self.lyric_segment_list.selection_clear(0,"end")
+            self.edit_line_label.configure(text="Letra completa de la canción")
+            self.copy_original_lyrics()
 
     def build_extraction(self,parent,kind,title):
         ttk.Label(parent,text=title,font=("Segoe UI",22,"bold")).pack(anchor="w")
@@ -1809,9 +1835,48 @@ class Studio:
         label=ttk.Label(parent,text="Sin audio cargado")
         label.pack(anchor="w",pady=8)
         self.stem_labels[kind]=label
-        ttk.Button(parent,text="✦ "+title+" · WAV",style="Generate.TButton",command=lambda:self.extract_editor_stem(kind)).pack(fill="x",pady=10)
-        ttk.Button(parent,text="▶ Escuchar resultado",command=lambda:self.toggle_editor_audio(self.stem_results.get(kind))).pack(anchor="w")
-        ttk.Button(parent,text="⏸ Pausa",command=lambda:self.pause_editor_audio(self.stem_results.get(kind))).pack(anchor="w",pady=3)
+        if kind=="instrumental":
+            self.stem_method=self.combo(parent,"Reconstrucción instrumental",["Separar instrumentos","Conservar mezcla menos voz"],"La segunda opción resta la voz estimada del original. Puede conservar sonidos suaves, pero también restos vocales.")
+        ttk.Button(parent,text="✦ "+title,style="Generate.TButton",command=lambda:self.extract_editor_stem(kind)).pack(fill="x",pady=10)
+        row=ttk.Frame(parent)
+        row.pack(fill="x",pady=4)
+        ttk.Button(row,text="▶ Escuchar",command=lambda:self.toggle_editor_audio(self.stem_results.get(kind))).pack(side="left",padx=3)
+        ttk.Button(row,text="⏸",command=lambda:self.pause_editor_audio(self.stem_results.get(kind))).pack(side="left",padx=3)
+        for fmt in ("mp3","wav"):
+            ttk.Button(row,text="↓ "+fmt.upper(),command=lambda f=fmt:self.export_stem(kind,f)).pack(side="left",padx=3)
+        if kind=="vocals":
+            ttk.Button(parent,text="✦ Crear perfil con esta voz",style="Accent.TButton",command=self.profile_from_stem).pack(anchor="w",pady=8)
+        ttk.Label(parent,text="Vista previa temporal. Exporta únicamente cuando desees guardar el archivo.",wraplength=500).pack(anchor="w",pady=5)
+
+    def export_stem(self,kind,fmt):
+        if self.busy:
+            return
+        source=self.stem_results.get(kind)
+        if not source or not source.is_file():
+            messagebox.showinfo("Extracción","Genera primero una pista.")
+            return
+        dest=filedialog.asksaveasfilename(defaultextension="."+fmt,filetypes=[("Audio "+fmt.upper(),"*."+fmt)])
+        if dest:
+            self.run(lambda:export_audio(source,dest,fmt),"Exportación "+fmt.upper())
+
+    def profile_from_stem(self):
+        if self.busy or self.recording.active:
+            return
+        source=self.stem_results.get("vocals")
+        if not source or not source.is_file():
+            messagebox.showinfo("Voces","Extrae primero la voz.")
+            return
+        if not messagebox.askokcancel("Autorización","Confirmo que tengo permiso para crear un perfil reutilizable con esta voz.",parent=self.w):
+            return
+        self.new_voice()
+        self.voice_temp=tempfile.TemporaryDirectory(prefix="noel-voice-")
+        target=Path(self.voice_temp.name)/"sample.wav"
+        shutil.copyfile(source,target)
+        self.show_page("Voces")
+        self.set_voice_sample(target,"Voz extraída",False)
+        self.voice_kind.set("Cantada")
+        self.voice_name.insert(0,"Voz extraída")
+        self.voice_consent.set(True)
 
     def toggle_editor_audio(self,path):
         if not path:
@@ -1869,8 +1934,14 @@ class Studio:
         self.edit_duration_seconds=duration
         self.edit_peaks=envelope(self.edit_source,200)
         self.edit_cursor=0.
+        for stem_path in self.stem_results.values():
+            if self.playing_file==stem_path:
+                self.stop_player()
+            stem_path.unlink(missing_ok=True)
         self.stem_results.clear()
         self.lyric_segments=[]
+        self.selected_lyric_index=None
+        self.edit_line_label.configure(text="Letra nueva · selecciona un fragmento para editarlo")
         self.lyric_segment_list.delete(0,"end")
         self.edit_consent.set(False)
         label=f"{display_name or self.edit_source.name} · {duration:.2f} s"
@@ -1951,7 +2022,19 @@ class Studio:
         selected=self.lyric_segment_list.curselection()
         if not selected:
             return
-        item=self.lyric_segments[selected[0]]
+        index=selected[0]
+        if self.selected_lyric_index is not None and self.selected_lyric_index!=index:
+            previous=self.edit_lyrics.get("1.0","end-1c").strip()
+            original=self.lyric_segments[self.selected_lyric_index]["text"]
+            if previous!=original and not messagebox.askokcancel("Cambiar fragmento","¿Descartar la modificación sin generar del fragmento anterior?",parent=self.w):
+                self.lyric_segment_list.selection_clear(0,"end")
+                self.lyric_segment_list.selection_set(self.selected_lyric_index)
+                return
+        item=self.lyric_segments[index]
+        self.selected_lyric_index=index
+        self.edit_line_label.configure(text=f"Nueva letra · {item['start']:.1f}–{item['end']:.1f} s (aprox.)")
+        self.edit_lyrics.delete("1.0","end")
+        self.edit_lyrics.insert("1.0",item["text"])
         self.edit_mode.set(editor.MODES["repaint"])
         self.update_editor()
         for widget,key in ((self.edit_start,"start"),(self.edit_end,"end")):
@@ -2044,17 +2127,15 @@ class Studio:
             return
         if not self.require_voice_models(("demucs",)):
             return
-        path=filedialog.asksaveasfilename(defaultextension=".wav",filetypes=[("Audio WAV","*.wav")])
-        if not path:
-            return
         source,mode=self.edit_source,self.device_mode
-        if Path(path).exists():
-            messagebox.showinfo("Extraer pista","Elige un nombre nuevo; no se sobrescriben archivos.")
-            return
+        if self.stem_temp is None:
+            self.stem_temp=tempfile.TemporaryDirectory(prefix="noel-stem-preview-")
+        path=Path(self.stem_temp.name)/(secrets.token_hex(8)+".wav")
+        method="residual" if kind=="instrumental" and self.stem_method.get()=="Conservar mezcla menos voz" else "stems"
         def work():
-            result=voice_engine.extract_stem(RUNTIME,self.models,mode,source,path,kind,self.cancel)
+            result=voice_engine.extract_stem(RUNTIME,self.models,mode,source,path,kind,self.cancel,method=method)
             self.events.put(("stem_result",(kind,result)))
-            return "Pista extraída: "+str(result)
+            return "Extracción lista para escuchar o exportar."
         self.run(work,"Extracción de pista")
 
     def play_editor_file(self,path):
@@ -2096,6 +2177,15 @@ class Studio:
         except ValueError:
             messagebox.showerror("Editor musical","Revisa los tiempos.")
             return
+        if mode=="repaint" and self.selected_lyric_index is not None:
+            if not lyrics:
+                messagebox.showinfo("Editor musical","Escribe la nueva letra del fragmento.")
+                return
+            item=self.lyric_segments[self.selected_lyric_index]
+            if abs(start-item["start"])>.02 or abs(end-item["end"])>.02:
+                if not messagebox.askokcancel("Intervalo manual","El intervalo difiere de la transcripción aproximada. ¿Continuar con el intervalo manual?",parent=self.w):
+                    return
+            lyrics="\n".join(lyrics if i==self.selected_lyric_index else seg["text"] for i,seg in enumerate(self.lyric_segments))
         if not self.preflight("editor",model):
             return
         fidelity=self.edit_fidelity.get()
@@ -2652,7 +2742,7 @@ class Studio:
         language = LANGUAGES[self.language.get()][0]
         def work():
             with self.engine_session(music=model) as (engine, props):
-                self.events.put(("stage", "Generando música"))
+                self.events.put(("stage", "Generando música · fase 1 de "+("3" if profile else "2")))
                 with PeakMonitor() as monitor:
                     result = render(engine, props, self.runs, caption, lyrics, seconds, seed, model, language)
                 write_json(self.runs/result["version"]/"performance.json",
@@ -2665,6 +2755,7 @@ class Studio:
                     result=self.apply_voice_result(result,profile,title)
                 except (InterruptedError, OSError, ValueError, RuntimeError) as exc:
                     raise type(exc)("La canción original se guardó; no se completó la conversión vocal: "+str(exc)) from exc
+            self.events.put(("stage","Guardando canción · 100%"))
             self.events.put(("song", (f"{title or 'Nueva canción'} · {result['actual_seconds']:.0f} s · lista para escuchar", result["version"])))
             return "Canción guardada · " + result["version"] + (" · "+result["voice_warning"] if result.get("voice_warning") else "")
         self.run(work, "Generación")

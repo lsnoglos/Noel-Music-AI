@@ -273,7 +273,7 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
     for i,(a,b) in enumerate(windows):
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada")
-        stage(f"Convirtiendo voz · fragmento {i+1}/{len(windows)}")
+        stage(f"Convirtiendo voz · fragmento {i+1}/{len(windows)} · {100*i/len(windows):.0f}%")
         chunk=source_pcm[a*2:b*2]
         input_path=parts/f"{i:03d}-input.wav"
         target=parts/f"{i:03d}-output.wav"
@@ -331,6 +331,7 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
     if len(merged)!=len(source_pcm):
         raise RuntimeError("La unión vocal no conserva la duración.")
     save_pcm(output,merged,rate,2)
+    stage("Conversión vocal · 100%")
     write_json(parts/"windows.json",report)
     return report
 
@@ -486,7 +487,15 @@ def isolate_reference(root,models,mode,source,folder,cancel):
     return matches[0]
 
 
-def extract_stem(root,models,mode,source,destination,kind,cancel):
+def instrumental_residual(original,voice):
+    """Subtract estimated vocal from original. May retain vocal leakage; not a better separator."""
+    if len(original)!=len(voice):
+        raise ValueError("La pista vocal no coincide en duración con el original.")
+    residual=array.array("i",(int(x)-int(y) for x,y in zip(original,voice)))
+    gain=min(1.,32767/max(1,max(abs(min(residual)),abs(max(residual)))))
+    return array.array("h",(round(x*gain) for x in residual))
+
+def extract_stem(root,models,mode,source,destination,kind,cancel,method="stems"):
     if kind not in ("vocals","instrumental"):
         raise ValueError("Pista desconocida.")
     cli=binary(root,mode)
@@ -509,6 +518,8 @@ def extract_stem(root,models,mode,source,destination,kind,cancel):
             raise InterruptedError("Extracción cancelada")
         if kind=="vocals":
             result=load_stereo(stem("vocals"))
+        elif method=="residual":
+            result=instrumental_residual(load_stereo(mixture),load_stereo(stem("vocals")))
         else:
             result=array.array("i",load_stereo(stem("drums")))
             for name in ("bass","other"):
@@ -638,8 +649,9 @@ def transcribe_lyrics(root,models,mode,source,language,cancel,stage):
         pcm,rate,ch=read_pcm(vocal)
         mono=resample(pcm,rate,ch,16000,1)
         results=[]
-        block=20*16000
+        block=10*16000
         for a in range(0,len(mono),block):
+            stage(f"Reconocimiento por bloques · {100*a/len(mono):.0f}%")
             if cancel.is_set():
                 raise InterruptedError("Reconocimiento cancelado")
             b=min(a+block,len(mono))
@@ -653,7 +665,7 @@ def transcribe_lyrics(root,models,mode,source,language,cancel,stage):
             txt=tmp/"transcript.txt"
             txt.unlink(missing_ok=True)
             save_pcm(wav,chunk,16000,1)
-            stage(f"Reconociendo letra: {a/16000:.0f}–{b/16000:.0f} s")
+            stage(f"Reconociendo letra: {a/16000:.0f}–{b/16000:.0f} s · {100*a/len(mono):.0f}%")
             args=["--task","asr","--family","qwen3_asr","--model",model_path(models,"asr"),
                   "--backend","cpu" if mode=="cpu" else "cuda","--audio",wav,"--text","","--text-out",txt]
             if language and language!="auto":
@@ -664,6 +676,7 @@ def transcribe_lyrics(root,models,mode,source,language,cancel,stage):
             text=txt.read_text("utf-8").strip()
             if text:
                 results.append(dict(start=a/16000,end=b/16000,text=text))
+        stage("Reconocimiento por bloques · 100%")
         if not results:
             raise ValueError("No se reconoció letra. Comprueba la pista vocal.")
         return results
