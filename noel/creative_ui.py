@@ -162,7 +162,7 @@ def instrument_icon(name, master):
         d.polygon(((5,4),(17,10),(5,16)),fill=gold)
         for x in (18,23,28):
             d.ellipse((x,7,x+3,10),fill=white)
-    return ImageTk.PhotoImage(im.resize((15,15),Image.Resampling.LANCZOS),master=master)
+    return ImageTk.PhotoImage(im.resize((22,22),Image.Resampling.LANCZOS),master=master)
 
 
 def center_dialog(dialog,parent):

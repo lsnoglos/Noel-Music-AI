@@ -23,8 +23,36 @@ def read_pcm(path, limit=300):
             raise ValueError("WAV incompleto.")
     return array.array("h",raw),rate,channels
 
+def safe_mono(samples):
+    """Use the stronger channel if stereo fold-down would destroy the signal."""
+    left,right=samples[::2],samples[1::2]
+    le=sum(x*x for x in left)
+    re=sum(x*x for x in right)
+    combined=sum((a+b)**2 for a,b in zip(left,right))/4
+    if combined < .25*max(le,re):
+        return left if le>=re else right
+    return array.array("h",(round((a+b)/2) for a,b in zip(left,right)))
+
 def resample(samples,rate,channels,target=44100,out_channels=None):
     out_channels=out_channels or channels
+    if channels==2 and out_channels==1:
+        samples=safe_mono(samples)
+        channels=1
+    if rate!=target:
+        try:
+            import miniaudio
+        except ImportError:
+            pass
+        else:
+            fmt=miniaudio.SampleFormat.SIGNED16
+            raw=miniaudio.convert_frames(fmt,channels,rate,samples.tobytes(),fmt,out_channels,target)
+            converted=array.array('h',raw)
+            expected=round(len(samples)//channels*target/rate)*out_channels
+            if abs(len(converted)-expected)>out_channels*2:
+                raise ValueError('Duración inesperada al remuestrear.')
+            if len(converted)<expected:
+                converted.extend([0]*(expected-len(converted)))
+            return converted[:expected]
     if rate==target and channels==out_channels:
         return samples
     n=len(samples)//channels

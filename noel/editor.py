@@ -1,5 +1,6 @@
 """First local editing increment: native ACE-Step, never overwrite the source."""
 import hashlib
+import array
 import io
 import math
 import shutil
@@ -39,25 +40,38 @@ def read_wav(path):
     return data, frames/rate, (channels,rate,width,frames)
 
 
-def exact_outside(source, generated, start, end):
+def exact_outside(source, generated, start, end, fade_ms=0):
     """Keep source PCM byte-for-byte outside an edit range; requires native format."""
     with wave.open(io.BytesIO(source)) as orig, wave.open(io.BytesIO(generated)) as edited:
         fmt = (orig.getnchannels(),orig.getframerate(),orig.getsampwidth())
-        if fmt != (2,48000,2) or fmt != (edited.getnchannels(),edited.getframerate(),edited.getsampwidth()):
-            raise ValueError("Preservación PCM exacta requiere WAV estéreo 48 kHz 16 bits.")
+        channels,rate,width=fmt
+        if width!=2 or edited.getsampwidth()!=2 or channels not in (1,2) or edited.getnchannels() not in (1,2):
+            raise ValueError("Preservación exterior requiere audio PCM16 mono o estéreo.")
         frames=orig.getnframes()
-        a,b=round(start*48000),round(end*48000)
-        if not 0<=a<b<=frames or edited.getnframes()<b:
-            raise ValueError("El resultado no cubre todo el fragmento.")
+        a,b=round(start*rate),round(end*rate)
+        if not 0<=a<b<=frames:
+            raise ValueError("Intervalo fuera del audio.")
         raw=orig.readframes(frames)
-        edited.setpos(a)
-        middle=edited.readframes(b-a)
-        if len(middle)!=(b-a)*4:
-            raise ValueError("Fragmento incompleto.")
+        from .voice_profiles import resample
+        generated_pcm=array.array("h",edited.readframes(edited.getnframes()))
+        generated_pcm=resample(generated_pcm,edited.getframerate(),edited.getnchannels(),rate,channels)
+        if len(generated_pcm)<b*channels:
+            raise ValueError("El resultado no cubre todo el fragmento.")
+        middle=generated_pcm[a*channels:b*channels]
+        fade=min(round(rate*fade_ms/1000),(b-a)//2)
+        if fade:
+            old=array.array("h",raw[a*channels*2:b*channels*2])
+            for frame in range(b-a):
+                if frame>=fade and frame<b-a-fade:
+                    continue
+                weight=min(1,frame/fade,(b-a-1-frame)/fade)
+                for c in range(channels):
+                    i=frame*channels+c
+                    middle[i]=round(old[i]*(1-weight)+middle[i]*weight)
         buf=io.BytesIO()
         with wave.open(buf,"wb") as output:
-            output.setparams((2,2,48000,0,"NONE","not compressed"))
-            output.writeframes(raw[:a*4]+middle+raw[b*4:])
+            output.setparams((channels,2,rate,0,"NONE","not compressed"))
+            output.writeframes(raw[:a*channels*2]+middle.tobytes()+raw[b*channels*2:])
         return buf.getvalue()
 
 
@@ -78,8 +92,6 @@ def edit_song(engine, props, root, source_path, mode, caption, lyrics, language,
         raise ValueError("Duración nueva fuera de rango.")
     if mode=="repaint" and not (math.isfinite(start) and math.isfinite(end) and 0<=start<end<=source_seconds):
         raise ValueError("El intervalo debe estar dentro de la canción original.")
-    if mode=="repaint" and preserve_pcm and fmt[:3]!=(2,48000,2):
-        raise ValueError("Para conservar exactamente el audio fuera del intervalo, usa WAV estéreo 48 kHz 16 bits o desactiva esa opción.")
     name=catalog()[model][0]
     if name not in props.get("models",{}).get("dit",[]):
         raise ValueError("El motor no reconoce el modelo seleccionado.")
@@ -99,7 +111,7 @@ def edit_song(engine, props, root, source_path, mode, caption, lyrics, language,
     wav,latent,actual=engine.edit(payload,parts)
     spliced=mode=="repaint" and preserve_pcm
     if spliced:
-        wav=exact_outside(data,wav,start,end)
+        wav=exact_outside(data,wav,start,end,fade_ms=40)
         actual=source_seconds
     root=Path(root)
     root.mkdir(parents=True,exist_ok=True)

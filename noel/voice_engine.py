@@ -172,7 +172,9 @@ def rms(samples,start=0,end=None):
 
 def balance_vocals(original,converted):
     """Match active vocal loudness, preserving dynamics and avoiding amplification of silence."""
-    n=min(len(original),len(converted))
+    if not original or not converted or abs(len(original)-len(converted))>8820:
+        raise ValueError('Conversión vocal incompleta: duración inesperada.')
+    n=len(original)
     block=44100 # half-second stereo windows
     source_levels=[rms(original,a,min(a+block,n)) for a in range(0,n,block)]
     target_levels=[rms(converted,a,min(a+block,n)) for a in range(0,n,block)]
@@ -182,7 +184,7 @@ def balance_vocals(original,converted):
         raise ValueError("No se detectó canto suficiente en la pista separada.")
     present=[i for i in active if target_levels[i]>=max(35,source_levels[i]*.05)]
     coverage=len(present)/len(active)
-    if not present or coverage<.5:
+    if not present or coverage<.95:
         raise ValueError("Conversión vocal incompleta o casi silenciosa; se conserva la canción original.")
     source_rms=math.sqrt(sum(source_levels[i]**2 for i in present)/len(present))
     converted_rms=math.sqrt(sum(target_levels[i]**2 for i in present)/len(present))
@@ -192,7 +194,7 @@ def balance_vocals(original,converted):
     balanced=array.array("h",(round(x*gain) for x in converted))
     return balanced,dict(source_active_rms=source_rms,converted_active_rms=converted_rms,
                          gain_db=20*math.log10(gain),active_window_coverage=coverage,
-                         warning="Posibles fragmentos vocales ausentes; escucha las pistas separadas." if coverage<.85 else "")
+                         warning="Posibles fragmentos vocales ausentes; escucha las pistas separadas." if coverage<1 else "")
 
 def normalize_reference(source,destination,trim_db=0):
     """Level active speech without clipping; never recover absent signal by amplification."""
@@ -232,6 +234,71 @@ def denoise_reference(root,models,source,folder,cancel):
     return output
 
 
+def svc_windows(total,rate=44100):
+    """Full coverage without exceeding the pinned Whisper 30 s context."""
+    if total<rate:
+        raise ValueError("La voz debe durar al menos un segundo.")
+    width=22*rate
+    overlap=2*rate
+    start=0
+    while start<total:
+        end=min(total,start+width)
+        yield start,end
+        if end==total:
+            break
+        start=end-overlap
+
+def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,stage):
+    """External overlap-add workaround; logs and intermediate WAVs remain local."""
+    rate=44100
+    source_pcm=load_stereo(source)
+    windows=list(svc_windows(len(source_pcm)//2,rate))
+    parts=Path(folder)/"svc-chunks"
+    parts.mkdir(exist_ok=True)
+    merged=array.array("h")
+    report=[]
+    for i,(a,b) in enumerate(windows):
+        if cancel.is_set():
+            raise InterruptedError("Conversión cancelada")
+        stage(f"Convirtiendo voz · fragmento {i+1}/{len(windows)}")
+        chunk=source_pcm[a*2:b*2]
+        input_path=parts/f"{i:03d}-input.wav"
+        target=parts/f"{i:03d}-output.wav"
+        save_pcm(input_path,resample(chunk,rate,2,rate,1),rate,1)
+        if max(abs(min(chunk)),abs(max(chunk)))==0:
+            rendered=array.array("h",[0])*len(chunk)
+            save_pcm(target,rendered,rate,2)
+        else:
+            run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),
+                         "--backend",backend,"--task-route","v1_svc","--audio",input_path,
+                         "--voice-ref",reference,"--out",target,"--out-format","pcm16",
+                         "--num-inference-steps","50","--request-option","f0_condition=true",
+                         "--request-option","auto_f0_adjust=false"],cancel,parts/f"{i:03d}.log")
+            rendered=load_stereo(target)
+        expected=(b-a)*2
+        delta=len(rendered)-expected
+        if abs(delta)>round(rate*.10)*2:
+            raise ValueError(f"Fragmento {i+1}: duración incompatible ({delta/2/rate:.3f} s).")
+        if delta<0:
+            rendered.extend([0]*(-delta))
+        rendered=rendered[:expected]
+        shared=len(merged)-a*2
+        if shared<0 or shared>len(rendered):
+            raise RuntimeError("Ventanas vocales desalineadas.")
+        for j in range(shared//2):
+            w=.5-.5*math.cos(math.pi*j/max(1,shared//2-1))
+            for c in range(2):
+                k=2*j+c
+                pos=a*2+k
+                merged[pos]=round(merged[pos]*(1-w)+rendered[k]*w)
+        merged.extend(rendered[shared:])
+        report.append({"start_s":a/rate,"end_s":b/rate,"duration_delta_s":delta/2/rate})
+    if len(merged)!=len(source_pcm):
+        raise RuntimeError("La unión vocal no conserva la duración.")
+    save_pcm(output,merged,rate,2)
+    write_json(parts/"windows.json",report)
+    return report
+
 def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=None,title=None):
     cli=binary(root,mode)
     if cancel.is_set():
@@ -256,7 +323,7 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
         stems=folder/"stems"
         stems.mkdir()
         stage("Separando voz e instrumental")
-        run_cli(cli,["--task","sep","--family","htdemucs","--model",model_path(models,"demucs"),"--backend",backend,"--audio",mixture,"--out-dir",stems,"--out-format","pcm16"],cancel,Path(root)/"voice-separation.log")
+        run_cli(cli,["--task","sep","--family","htdemucs","--model",model_path(models,"demucs"),"--backend",backend,"--audio",mixture,"--out-dir",stems,"--out-format","pcm16"],cancel,folder/"voice-separation.log")
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada")
         def stem(name):
@@ -291,7 +358,7 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
         ref_level=normalize_reference(reference,folder/"reference-leveled.wav")
         stage("Convirtiendo canto con Seed-VC")
         converted=folder/"converted.wav"
-        run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),"--backend",backend,"--task-route","v1_svc","--audio",vocal,"--voice-ref",folder/"reference-leveled.wav","--out",converted,"--out-format","pcm16","--num-inference-steps","50","--request-option","f0_condition=true","--request-option","auto_f0_adjust=false"],cancel,Path(root)/"voice-conversion.log")
+        windows=convert_svc_chunks(cli,models,backend,vocal,folder/"reference-leveled.wav",converted,folder,cancel,stage)
         stage("Mezclando pistas")
         new_voice=load_stereo(converted)
         original_voice=load_stereo(vocal)
@@ -308,7 +375,7 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
                   editing=dict(mode="voice_conversion",source_sha256=hash_file(source),voice_profile_id=profile["id"],
                                voice_reference_sha256=profile["sha256"],reference_authorized=True,engine=TAG,
                                instrumental_sha256=hash_file(folder/"instrumental.wav"),separated_instrumental=True,
-                               voice_quality=quality,reference_level=ref_level,inference_steps=50)))
+                               voice_quality=quality,reference_level=ref_level,inference_steps=50,svc_windows=windows)))
         write_json(folder/"display.json",{"title":(title or Path(source).stem)+" · "+profile["name"]})
         mixture.unlink()
         folder.rename(final)
@@ -320,10 +387,6 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
         diagnostics.mkdir(exist_ok=True)
         failed=diagnostics/final.name
         write_json(folder/"failure.json",{"error":str(exc),"source":str(source),"profile_id":profile.get("id")})
-        for name in ("voice-separation.log","voice-conversion.log"):
-            log=Path(root)/name
-            if log.is_file():
-                shutil.copyfile(log,folder/name)
         folder.rename(failed)
         raise RuntimeError(str(exc)+" · Pistas de diagnóstico locales: "+str(failed)) from exc
     finally:
@@ -499,18 +562,14 @@ def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage
         normalize_reference(reference,ref)
         converted=tmp/"converted.wav"
         stage("Convirtiendo únicamente el fragmento")
-        run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),
-                     "--backend","cpu" if mode=="cpu" else "cuda","--task-route","v1_svc",
-                     "--audio",clip_path,"--voice-ref",ref,"--out",converted,"--out-format","pcm16",
-                     "--num-inference-steps","50","--request-option","f0_condition=true","--request-option","auto_f0_adjust=false"],
-                cancel,Path(root)/"voice-conversion.log")
+        windows=convert_svc_chunks(cli,models,"cpu" if mode=="cpu" else "cuda",clip_path,ref,converted,tmp,cancel,stage)
         balanced,quality=balance_vocals(load_stereo(clip_path),load_stereo(converted))
         replacement=resample(balanced,44100,2,rate,channels)
         mixed,report=replace_vocal_pcm(original,old,replacement,rate,channels,start,end)
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada.")
         return save_interval_version(runs,source,mixed,rate,channels,start,end,
-             dict(mode="voice_interval",profile_id=profile["id"],voice_quality=quality,**report),
+             dict(mode="voice_interval",profile_id=profile["id"],voice_quality=quality,svc_windows=windows,**report),
              request,Path(source).stem+" · "+profile["name"]+" · Fragmento")
 
 def save_interval_version(runs,source,pcm,rate,channels,start,end,editing,request,title):
