@@ -20,8 +20,23 @@ TAG="v0.9.6"
 RELEASE="https://github.com/0xShug0/audio.cpp/releases/download/"+TAG+"/"
 HF="https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/"
 SINGING_KEYS=("demucs","seed")
-SVC_QUALITY={"Equilibrada":(50,.7),"Suave (experimental)":(50,.5),"Detallada (experimental)":(70,.7)}
+SVC_QUALITY={"Equilibrada":(50,.7),"Suave (experimental)":(50,.5),"Detallada (experimental)":(70,.7),
+             "Alta fidelidad F16 (prueba C)":(50,.7),"Máxima fidelidad F16 (prueba D)":(70,.7)}
+SEPARATORS={"HTDemucs Q8":"demucs","BS-RoFormer Q8 (experimental)":"roformer"}
+ROFORMER_PRECISION={"Rápida (1)":1,"Equilibrada (2)":2,"Alta (4)":4}
+
+def svc_model_key(quality):
+    if quality not in SVC_QUALITY:
+        raise ValueError("Calidad vocal desconocida.")
+    return "seed_f16" if "F16" in quality else "seed"
+
+def singing_keys(quality):
+    return ("demucs",svc_model_key(quality))
+
 MODELS={
+    "seed_f16":("SeedVC-MLX-GGUF/seed-vc-mlx-f16.gguf",3629186560,"03740be5b4b55ae677c34d63514ff879aaedd6a77fd31773938166fb84debf93","4c9a3098d552a0f3d9b2adc11638a11022c07d7e"),
+    "aligner":("Qwen3-ForcedAligner-0.6B-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf",1129966496,"75209490b11cec2b0db749ca5f4ff92266f58efd30f7fd04d9eb2a3ac9cc929f","09fe073ba154561f4474162e8bd4ab233a848eca"),
+    "roformer":("BS-RoFormer-ep368-GGUF/bs-roformer-ep368-q8_0.gguf",172533760,"c3d3fc0ebf20a21f6dec38df66f919c892efed680dd006de367ec462611200bc","6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6"),
     "asr":("Qwen3-ASR-0.6B-GGUF/qwen3-asr-0.6b-q8_0.gguf",1151279968,"5c53bbb9a6b2ade85c16c290c560658ca18b78a23c323378528f1f945683fcbe","6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6"),
     "denoise":("DeepFilterNet2/deepfilternet2.safetensors",9368328,"git:d2a4fe4e5dbb1a51f9ec41162460ce82ca4667a6","04a37f2e80ff2dbcdd84cc67848a970bd02a73e0"),
     "tts":("Qwen3-TTS-12Hz-0.6B-Base-GGUF/qwen3-tts-12hz-0.6b-base-q8_0.gguf",1991217728,"c7d0e6c9485a25ae1f6a4c0796f0023230a0051c44cbd2bd05d73770f2cce637","6f45df32f8fb283e4cfce3d3e1cb7688986fcbe6"),
@@ -64,6 +79,29 @@ def binary(root,mode,verify=True):
         return cli
     except (OSError,ValueError,TypeError,AttributeError):
         return None
+def copy_verified_weight(source,destination,size,digest,cancel,progress):
+    source,destination=Path(source),Path(destination)
+    if not source.is_file() or source.stat().st_size!=size or weight_hash(source,digest,size)!=digest:
+        raise ValueError("El archivo no coincide con el modelo seleccionado.")
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    temporary=destination.with_name(destination.name+"."+uuid.uuid4().hex+".tmp")
+    try:
+        copied=0
+        with source.open("rb") as inp,temporary.open("xb") as out:
+            while data:=inp.read(1024*1024):
+                if cancel.is_set():
+                    raise InterruptedError("Copia cancelada")
+                out.write(data)
+                copied+=len(data)
+                progress(copied)
+        if copied!=size or weight_hash(temporary,digest,size)!=digest:
+            raise ValueError("La copia no coincide con el modelo.")
+        if cancel.is_set():
+            raise InterruptedError("Copia cancelada")
+        os.replace(temporary,destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
 def download(url,path,size,digest,cancel,progress):
     path.parent.mkdir(parents=True,exist_ok=True)
     if path.is_file() and path.stat().st_size==size and weight_hash(path,digest,size)==digest:
@@ -260,6 +298,7 @@ def svc_signal_stats(samples,rate,channels=1):
 def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,stage,quality="Equilibrada"):
     """External overlap-add workaround; logs and intermediate WAVs remain local."""
     steps,guidance=SVC_QUALITY[quality]
+    model_key=svc_model_key(quality)
     rate=44100
     source_pcm=load_stereo(source)
     windows=list(svc_windows(len(source_pcm)//2,rate))
@@ -282,7 +321,7 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
         mono=resample(chunk,rate,2,rate,1)
         save_pcm(input_path,mono,rate,1)
         stats=svc_signal_stats(mono,rate)
-        entry={"start_s":a/rate,"end_s":b/rate,"signal":stats,"status":"pending","steps":steps,"guidance":guidance}
+        entry={"start_s":a/rate,"end_s":b/rate,"signal":stats,"status":"pending","steps":steps,"guidance":guidance,"model":model_key}
         report.append(entry)
         write_json(parts/"windows.json",report)
         log=parts/f"{i:03d}.log"
@@ -294,7 +333,7 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
             entry["status"]="skipped_near_silence"
         else:
             try:
-                run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,"seed"),
+                run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,model_key),
                              "--backend",backend,"--task-route","v1_svc","--audio",input_path,
                              "--voice-ref",reference,"--out",target,"--out-format","pcm16",
                              "--num-inference-steps",str(steps),"--request-option",f"inference_guidance_scale={guidance}","--request-option","f0_condition=true",
@@ -341,7 +380,7 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
     cli=binary(root,mode)
     if cancel.is_set():
         raise InterruptedError("Conversión cancelada")
-    if not cli or not all(model_ready(models,key) for key in SINGING_KEYS):
+    if not cli or not all(model_ready(models,key) for key in singing_keys(quality_mode)):
         raise ValueError("Instala los componentes de conversión vocal en Modelos.")
     started=time.perf_counter()
     runs=Path(runs)
@@ -413,7 +452,7 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
                   editing=dict(mode="voice_conversion",source_sha256=hash_file(source),voice_profile_id=profile["id"],
                                voice_reference_sha256=profile["sha256"],reference_authorized=True,engine=TAG,
                                instrumental_sha256=hash_file(folder/"instrumental.wav"),separated_instrumental=True,
-                               voice_quality=quality,reference_level=ref_level,inference_steps=SVC_QUALITY[quality_mode][0],guidance=SVC_QUALITY[quality_mode][1],svc_quality=quality_mode,svc_windows=windows)))
+                               voice_quality=quality,reference_level=ref_level,inference_steps=SVC_QUALITY[quality_mode][0],guidance=SVC_QUALITY[quality_mode][1],svc_quality=quality_mode,svc_model=svc_model_key(quality_mode),svc_windows=windows)))
         write_json(folder/"display.json",{"title":(title or Path(source).stem)+" · "+profile["name"]})
         mixture.unlink()
         folder.rename(final)
@@ -497,20 +536,25 @@ def instrumental_residual(original,voice):
     gain=min(1.,32767/max(1,max(abs(min(residual)),abs(max(residual)))))
     return array.array("h",(round(x*gain) for x in residual))
 
-def extract_stem(root,models,mode,source,destination,kind,cancel,method="stems"):
+def extract_stem(root,models,mode,source,destination,kind,cancel,method="stems",separator="demucs",overlap=4):
     if kind not in ("vocals","instrumental"):
         raise ValueError("Pista desconocida.")
     cli=binary(root,mode)
-    if not cli or not model_ready(models,"demucs"):
-        raise ValueError("Instala HTDemucs en Modelos.")
+    if separator not in SEPARATORS.values() or overlap not in (1,2,4):
+        raise ValueError("Separador o solapamiento no válido.")
+    if not cli or not model_ready(models,separator):
+        raise ValueError("Instala el separador seleccionado en Modelos.")
     with tempfile.TemporaryDirectory(prefix="noel-stems-") as tmp:
         tmp=Path(tmp)
         mixture=tmp/"mixture.wav"
         save_pcm(mixture,load_stereo(source),44100,2)
         stems=tmp/"stems"
         stems.mkdir()
-        run_cli(cli,["--task","sep","--family","htdemucs","--model",model_path(models,"demucs"),
-                     "--backend","cpu" if mode=="cpu" else "cuda","--audio",mixture,"--out-dir",stems,"--out-format","pcm16"],cancel,Path(root)/"voice-separation.log")
+        args=["--task","sep","--family","bs_roformer" if separator=="roformer" else "htdemucs","--model",model_path(models,separator),
+              "--backend","cpu" if mode=="cpu" else "cuda","--audio",mixture,"--out-dir",stems,"--out-format","pcm16"]
+        if separator=="roformer":
+            args.extend(["--session-option",f"bs_roformer.num_overlap={overlap}"])
+        run_cli(cli,args,cancel,Path(root)/"voice-separation.log")
         def stem(name):
             found=[p for p in stems.rglob("*.wav") if p.stem.lower()==name]
             if len(found)!=1:
@@ -520,6 +564,8 @@ def extract_stem(root,models,mode,source,destination,kind,cancel,method="stems")
             raise InterruptedError("Extracción cancelada")
         if kind=="vocals":
             result=load_stereo(stem("vocals"))
+        elif separator=="roformer" and method!="residual":
+            result=load_stereo(stem("instrumental"))
         elif method=="residual":
             result=instrumental_residual(load_stereo(mixture),load_stereo(stem("vocals")))
         else:
@@ -585,7 +631,7 @@ def replace_vocal_pcm(source,old_voice,new_voice,rate,channels,start,end):
 
 def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage,start,end,request=None,quality_mode="Equilibrada"):
     cli=binary(root,mode)
-    if not cli or not all(model_ready(models,k) for k in SINGING_KEYS):
+    if not cli or not all(model_ready(models,k) for k in singing_keys(quality_mode)):
         raise ValueError("Instala HTDemucs y Seed-VC en Modelos.")
     if not profile.get("authorized") or hash_file(reference)!=profile["sha256"]:
         raise ValueError("Referencia vocal no autorizada o modificada.")
@@ -638,11 +684,42 @@ def save_interval_version(runs,source,pcm,rate,channels,start,end,editing,reques
         if folder.exists():
             shutil.rmtree(folder)
 
-def transcribe_lyrics(root,models,mode,source,language,cancel,stage):
-    """ASR on isolated vocals, approximate block times, not word alignment."""
+def group_aligned_words(words,offset,duration,rate=16000):
+    """Map sample spans to absolute seconds; group by pauses, punctuation and duration."""
+    if not isinstance(words,list) or not words:
+        raise ValueError("El alineador no devolvió palabras.")
+    groups=[]
+    current=[]
+    previous_end=offset
+    for word in words:
+        a,b=word["start_sample"],word["end_sample"]
+        text=word["word"].strip()
+        if not text:
+            continue
+        if not isinstance(a,int) or not isinstance(b,int) or not 0<=a<b<=round(duration*rate):
+            raise ValueError("El alineador devolvió marcas fuera del fragmento.")
+        start,end=offset+a/rate,offset+b/rate
+        if start<previous_end-1e-6:
+            raise ValueError("El alineador devolvió palabras superpuestas.")
+        if current and (start-previous_end>=.55 or len(current)>=10 or end-current[0]["start"]>7 or current[-1]["text"].endswith((".","!","?",";"))):
+            groups.append(dict(start=current[0]["start"],end=current[-1]["end"],text=" ".join(x["text"] for x in current),aligned=True,words=current))
+            current=[]
+        current.append(dict(start=start,end=end,text=text))
+        previous_end=end
+    if current:
+        groups.append(dict(start=current[0]["start"],end=current[-1]["end"],text=" ".join(x["text"] for x in current),aligned=True,words=current))
+    if not groups:
+        raise ValueError("No hay frases alineadas.")
+    return groups
+
+def transcribe_lyrics(root,models,mode,source,language,cancel,stage,precise=False):
+    """Fast 10 s blocks or sequential ASR + forced alignment on matching audio."""
     cli=binary(root,mode)
-    if not cli or not all(model_ready(models,k) for k in ("demucs","asr")):
-        raise ValueError("Instala HTDemucs y Qwen3-ASR en Modelos.")
+    keys=("demucs","asr","aligner") if precise else ("demucs","asr")
+    if not cli or not all(model_ready(models,k) for k in keys):
+        raise ValueError("Instala los modelos de reconocimiento seleccionados en Modelos.")
+    if precise and (not language or language=="auto"):
+        raise ValueError("Selecciona el idioma de la letra para alinearla.")
     with tempfile.TemporaryDirectory(prefix="noel-asr-") as tmp:
         tmp=Path(tmp)
         vocal=tmp/"vocals.wav"
@@ -676,8 +753,17 @@ def transcribe_lyrics(root,models,mode,source,language,cancel,stage):
             if not txt.is_file():
                 raise RuntimeError("El motor ASR no devolvió texto.")
             text=txt.read_text("utf-8").strip()
-            if text:
-                results.append(dict(start=a/16000,end=b/16000,text=text))
+            if text and precise:
+                words_path=tmp/"words.json"
+                words_path.unlink(missing_ok=True)
+                stage(f"Alineando palabras: {a/16000:.0f}–{b/16000:.0f} s · {100*a/len(mono):.0f}%")
+                run_cli(cli,["--task","align","--family","qwen3_forced_aligner","--model",model_path(models,"aligner"),
+                             "--backend","cpu" if mode=="cpu" else "cuda","--audio",wav,"--text",text,"--language",language,
+                             "--words-out",words_path,"--request-option","clamp_timestamps_to_audio=true"],cancel,Path(root)/"lyrics-aligner.log")
+                words=json.loads(words_path.read_text("utf-8"))
+                results.extend(group_aligned_words(words,a/16000,(b-a)/16000))
+            elif text:
+                results.append(dict(start=a/16000,end=b/16000,text=text,aligned=False))
         stage("Reconocimiento por bloques · 100%")
         if not results:
             raise ValueError("No se reconoció letra. Comprueba la pista vocal.")

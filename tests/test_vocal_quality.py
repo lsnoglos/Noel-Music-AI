@@ -131,3 +131,22 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(SVC_QUALITY["Equilibrada"],(50,.7))
         self.assertEqual(SVC_QUALITY["Suave (experimental)"],(50,.5))
         self.assertEqual(SVC_QUALITY["Detallada (experimental)"],(70,.7))
+
+    def test_f16_presets_select_correct_weight(self):
+        from noel.voice_engine import svc_model_key,singing_keys,SVC_QUALITY
+        self.assertEqual(singing_keys("Equilibrada"),("demucs","seed"))
+        self.assertEqual(svc_model_key("Alta fidelidad F16 (prueba C)"),"seed_f16")
+        self.assertEqual(SVC_QUALITY["Máxima fidelidad F16 (prueba D)"],(70,.7))
+
+    def test_word_alignment_offsets_and_phrases(self):
+        from noel.voice_engine import group_aligned_words
+        words=[{"word":"Hola","start_sample":1600,"end_sample":4800},
+               {"word":"mundo","start_sample":5000,"end_sample":8000},
+               {"word":"Canto","start_sample":20000,"end_sample":24000}]
+        result=group_aligned_words(words,10.,2.)
+        self.assertEqual(len(result),2)
+        self.assertEqual(result[0]["text"],"Hola mundo")
+        self.assertAlmostEqual(result[0]["start"],10.1)
+        self.assertAlmostEqual(result[1]["end"],11.5)
+        with self.assertRaises(ValueError):
+            group_aligned_words(words,10.,1.)
