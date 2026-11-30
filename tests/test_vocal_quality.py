@@ -57,6 +57,8 @@ class QualityTests(unittest.TestCase):
                 original.extend(array.array("h",[n,n,-n,-n])* (44100*11//2))
             source=root/"source.wav"
             save_pcm(source,original,44100,2)
+            ref=root/"reference.wav"
+            save_pcm(ref,original[:44100*2],44100,2)
             calls=[]
             def simulated(cli,args,cancel,log):
                 path=args[args.index("--audio")+1]
@@ -68,9 +70,58 @@ class QualityTests(unittest.TestCase):
                     stereo.extend((s,s))
                 save_pcm(args[args.index("--out")+1],stereo,rate,2)
             with patch("noel.voice_engine.run_cli",side_effect=simulated):
-                report=convert_svc_chunks(root/"cli.exe",root,"cpu",source,source,root/"out.wav",root,threading.Event(),lambda _:None)
+                report=convert_svc_chunks(root/"cli.exe",root,"cpu",source,ref,root/"out.wav",root,threading.Event(),lambda _:None)
             self.assertEqual(len(calls),2)
             self.assertTrue(all(1<=n<=22 for n in calls))
             actual,rate,channels=read_pcm(root/"out.wav")
             self.assertEqual(actual,original)
             self.assertEqual(report[-1]["end_s"],33)
+
+    def test_silence_gate_preserves_short_voice(self):
+        from noel.voice_engine import svc_signal_stats
+        self.assertTrue(svc_signal_stats(array.array("h",[12,-12]*1600),16000)["near_silent"])
+        self.assertFalse(svc_signal_stats(array.array("h",[0]*16000+[120,-120]*160),16000)["near_silent"])
+
+    def test_instrumental_tail_bypasses_svc(self):
+        import threading
+        from unittest.mock import patch
+        from noel.voice_engine import convert_svc_chunks
+        from noel.voice_profiles import save_pcm,read_pcm
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            source=root/"source.wav"
+            ref=root/"ref.wav"
+            save_pcm(source,array.array("h",[1000,1000,-1000,-1000]* (44100*18//2)+[12,-12]*44100*12),44100,2)
+            save_pcm(ref,array.array("h",[1000,-1000]*8000),16000,1)
+            calls=[]
+            def simulated(cli,args,cancel,log):
+                pcm,rate,channels=read_pcm(args[args.index("--audio")+1])
+                calls.append(len(pcm))
+                save_pcm(args[args.index("--out")+1],pcm,rate,1)
+            with patch("noel.voice_engine.run_cli",side_effect=simulated):
+                report=convert_svc_chunks(root/"cli.exe",root,"cpu",source,ref,root/"out.wav",root,threading.Event(),lambda _:None)
+            self.assertEqual(len(calls),1)
+            self.assertEqual(report[1]["status"],"skipped_near_silence")
+            pcm,rate,channels=read_pcm(root/"out.wav")
+            self.assertEqual(len(pcm),30*44100*2)
+            self.assertFalse(any(pcm[22*44100*2:]))
+
+    def test_active_f0_failure_not_silently_ignored(self):
+        import threading
+        import json
+        from unittest.mock import patch
+        from noel.voice_engine import convert_svc_chunks
+        from noel.voice_profiles import save_pcm
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            source=root/"source.wav"
+            save_pcm(source,array.array("h",[1000,-1000]*44100),44100,1)
+            def fail(cli,args,cancel,log):
+                log.write_text("Seed-VC V1 f0 adjustment requires voiced F0 values")
+                raise RuntimeError("Falló audio.cpp")
+            with patch("noel.voice_engine.run_cli",side_effect=fail):
+                with self.assertRaisesRegex(RuntimeError,"no detectó F0"):
+                    convert_svc_chunks(root/"cli.exe",root,"cpu",source,source,root/"out.wav",root,threading.Event(),lambda _:None)
+            self.assertFalse((root/"out.wav").exists())
+            report=json.loads((root/"svc-chunks"/"windows.json").read_text())
+            self.assertEqual(report[0]["status"],"failed_f0")
