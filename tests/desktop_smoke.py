@@ -53,8 +53,10 @@ def main():
                 assert studio.generate_button.winfo_ismapped()
                 assert studio.instrument_panel.winfo_ismapped()
                 assert studio.duration_label.winfo_ismapped()
+                assert studio.generate_button.winfo_rooty()+studio.generate_button.winfo_height() <= studio.player_frame.winfo_rooty()
+                assert studio.duration_label.winfo_rooty()<studio.generate_button.winfo_rooty()
                 assert len(studio.instrument_checks)==20
-                assert studio.generate_button.master == studio.form_scroll.inner
+                assert studio.generate_button.master == studio.create_controls
                 assert studio.composer.master == studio.results_container
                 assert studio.compose_button.winfo_ismapped()
                 assert studio.compose_button.winfo_rooty()+studio.compose_button.winfo_height() <= studio.player_frame.winfo_rooty()
