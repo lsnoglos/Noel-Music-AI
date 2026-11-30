@@ -19,7 +19,7 @@ def main():
             f.writeframes(b"\x01\x02\x03\x04"*48000)
         window = tk.Tk()
         studio = Studio(window)
-        assert set(studio.panels) == {"Inicio", "Crear música", "Editor musical", "Mis voces", "Modelos", "Configuración"}
+        assert set(studio.panels) == {"Inicio", "Crear música", "Editor musical", "Extraer pista", "Extraer voz", "Voces", "Modelos", "Configuración"}
         assert studio.modern, "ttkbootstrap no se activó"
         assert "Niño" in studio.voice["values"]
         assert studio.music_default == "dit"
@@ -54,7 +54,7 @@ def main():
                 assert studio.instrument_panel.winfo_ismapped()
                 assert studio.duration_label.winfo_ismapped()
                 assert len(studio.instrument_checks)==20
-                assert studio.generate_button.master == studio.workspace
+                assert studio.generate_button.master == studio.form_scroll.inner
                 assert studio.composer.master == studio.results_container
                 assert studio.compose_button.winfo_ismapped()
                 assert studio.compose_button.winfo_rooty()+studio.compose_button.winfo_height() <= studio.player_frame.winfo_rooty()
@@ -93,7 +93,7 @@ def main():
                 studio.sync_card_playback(run/"song.wav")
                 assert studio.card_playing==run/"song.wav"
                 studio.sync_card_playback(None)
-                studio.show_page("Mis voces")
+                studio.show_page("Voces")
                 assert studio.voice_list.winfo_exists()
                 assert studio.voice_test_text.winfo_exists()
                 assert studio.voice_speak_button.winfo_exists()
@@ -125,7 +125,7 @@ def main():
                 studio.show_page("Editor musical")
                 studio.set_edit_source(run/"song.wav","Hola","Demo")
                 assert studio.edit_source == run/"song.wav"
-                assert len(studio.edit_tabs.tabs())==3
+                assert set(studio.stem_labels)=={"instrumental","vocals"}
                 assert studio.original_lyrics.get("1.0","end-1c")=="Hola"
                 assert not hasattr(studio,"edit_model")
                 studio.edit_cursor=.5
@@ -136,7 +136,13 @@ def main():
                 assert studio.repaint_box.winfo_manager()=="pack"
                 assert studio.edit_target_voice.instate(["readonly","!disabled"])
                 assert studio.lyric_segment_list.winfo_exists()
-                assert studio.residual_button.winfo_exists()
+                assert not studio.residual_button.winfo_manager()
+                assert not studio.replace_voice_button.winfo_manager()
+                with patch("noel.gui.messagebox.askokcancel",return_value=True):
+                    studio.hide_home_song(0)
+                    assert studio.song_data[0]["hidden"] and (run/"song.wav").exists()
+                    studio.hide_home_song(0)
+                    assert not studio.song_data[0]["hidden"]
             except Exception as exc:
                 failures.append(exc)
             finally:

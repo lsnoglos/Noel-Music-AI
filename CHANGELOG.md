@@ -36,3 +36,5 @@ Arranque gráfico, entorno privado opcional, gestión de descargas, biblioteca m
 - Editor: pestañas de extracción vocal/instrumental y selección por cursor, letra original revisable.
 
 - Reconocimiento aproximado de letras, conversión vocal por intervalo y mezcla experimental de letra editada sobre acompañamiento residual.
+
+- Ventanas de conversión Seed-VC, detección de cancelación estéreo, cobertura reforzada, transición interior de Repaint y reorganización de Crear música, Editor, extracción y Voces. Ocultar/restaurar canciones sin borrar archivos.
