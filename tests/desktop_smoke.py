@@ -102,7 +102,9 @@ def main():
                 assert studio.phrase_list.winfo_exists()
                 assert studio.save_voice_button.instate(["disabled"])
                 assert not studio.voice_list.curselection()
-                assert set(studio.voice_model_states)=={"tts","demucs","seed","denoise","asr"}
+                assert set(studio.voice_model_states)=={"tts","demucs","seed","denoise","asr","seed_f16","aligner","roformer"}
+                assert studio.asr_mode.get()=="Rápido · 10 s"
+                assert studio.stem_separator["instrumental"].get()=="HTDemucs Q8"
                 assert "Heavy metal" in studio.genre["values"] and "Ópera" in studio.genre["values"]
                 assert "Música instrumental" not in studio.genre["values"]
                 from noel.voice_profiles import create_profile,save_pcm

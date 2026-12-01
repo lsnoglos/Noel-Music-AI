@@ -131,3 +131,44 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(SVC_QUALITY["Equilibrada"],(50,.7))
         self.assertEqual(SVC_QUALITY["Suave (experimental)"],(50,.5))
         self.assertEqual(SVC_QUALITY["Detallada (experimental)"],(70,.7))
+
+    def test_f16_presets_select_correct_weight(self):
+        from noel.voice_engine import svc_model_key,singing_keys,SVC_QUALITY
+        self.assertEqual(singing_keys("Equilibrada"),("demucs","seed"))
+        self.assertEqual(svc_model_key("Alta fidelidad F16 (prueba C)"),"seed_f16")
+        self.assertEqual(SVC_QUALITY["Máxima fidelidad F16 (prueba D)"],(70,.7))
+
+    def test_word_alignment_offsets_and_phrases(self):
+        from noel.voice_engine import group_aligned_words
+        words=[{"word":"Hola","start_sample":1600,"end_sample":4800},
+               {"word":"mundo","start_sample":5000,"end_sample":8000},
+               {"word":"Canto","start_sample":20000,"end_sample":24000}]
+        result=group_aligned_words(words,10.,2.)
+        self.assertEqual(len(result),2)
+        self.assertEqual(result[0]["text"],"Hola mundo")
+        self.assertAlmostEqual(result[0]["start"],10.1)
+        self.assertAlmostEqual(result[1]["end"],11.5)
+        with self.assertRaises(ValueError):
+            group_aligned_words(words,10.,1.)
+
+    def test_f16_route_uses_correct_model_and_steps(self):
+        import threading
+        from unittest.mock import patch
+        from noel.voice_engine import convert_svc_chunks
+        from noel.voice_profiles import save_pcm,read_pcm
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            source=root/"source.wav"
+            save_pcm(source,array.array("h",[1000,-1000]*44100),44100,1)
+            calls=[]
+            def simulated(cli,args,cancel,log):
+                calls.append(args)
+                pcm,rate,ch=read_pcm(args[args.index("--audio")+1])
+                save_pcm(args[args.index("--out")+1],pcm,rate,ch)
+            with patch("noel.voice_engine.run_cli",side_effect=simulated):
+                report=convert_svc_chunks(root/"cli.exe",root,"cpu",source,source,root/"out.wav",root,threading.Event(),lambda _:None,"Máxima fidelidad F16 (prueba D)")
+            self.assertEqual(len(calls),1)
+            self.assertTrue(str(calls[0][calls[0].index("--model")+1]).endswith("seed-vc-mlx-f16.gguf"))
+            self.assertEqual(calls[0][calls[0].index("--num-inference-steps")+1],"70")
+            self.assertIn("f0_condition=true",calls[0])
+            self.assertEqual(report[0]["model"],"seed_f16")
