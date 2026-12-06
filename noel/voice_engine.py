@@ -376,11 +376,16 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
     write_json(parts/"windows.json",report)
     return report
 
-def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=None,title=None,quality_mode="Equilibrada"):
+def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=None,title=None,quality_mode="Equilibrada",separator="demucs",overlap=4,engine="seed"):
+    from . import rvc_engine
+    if separator not in SEPARATORS.values() or overlap not in (1,2,4) or engine not in ("seed","rvc"):
+        raise ValueError("Motor o separador inválido.")
+    if not profile.get("authorized") or hash_file(reference)!=profile["sha256"]:
+        raise ValueError("Referencia vocal no autorizada o modificada.")
     cli=binary(root,mode)
     if cancel.is_set():
         raise InterruptedError("Conversión cancelada")
-    if not cli or not all(model_ready(models,key) for key in singing_keys(quality_mode)):
+    if not cli or not model_ready(models,separator) or not (rvc_engine.ready(models) if engine=="rvc" else model_ready(models,svc_model_key(quality_mode))):
         raise ValueError("Instala los componentes de conversión vocal en Modelos.")
     started=time.perf_counter()
     runs=Path(runs)
@@ -400,7 +405,12 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
         stems=folder/"stems"
         stems.mkdir()
         stage("Separando voz e instrumental")
-        run_cli(cli,["--task","sep","--family","htdemucs","--model",model_path(models,"demucs"),"--backend",backend,"--audio",mixture,"--out-dir",stems,"--out-format","pcm16"],cancel,folder/"voice-separation.log")
+        args=["--task","sep","--family","bs_roformer" if separator=="roformer" else "htdemucs","--model",model_path(models,separator),"--backend",backend,"--audio",mixture,"--out-dir",stems,"--out-format","pcm16"]
+        if separator=="roformer":
+            args.extend(["--session-option",f"bs_roformer.num_overlap={overlap}"])
+        split_started=time.perf_counter()
+        run_cli(cli,args,cancel,folder/"voice-separation.log")
+        split_seconds=time.perf_counter()-split_started
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada")
         def stem(name):
@@ -413,29 +423,33 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
         if max(abs(min(vocal_pcm)),abs(max(vocal_pcm)))<100:
             raise ValueError("No se detectó una pista vocal con nivel suficiente para convertir.")
         del vocal_pcm
-        backing=load_stereo(stem("drums"))
-        # Accumulate at 32 bits; retain instrumental as separate artifact.
-        accum=array.array("i",backing)
-        del backing
-        for name in ("bass","other"):
-            data=load_stereo(stem(name))
-            if len(data)!=len(accum):
-                raise ValueError("Duración de pistas inconsistente.")
-            for i,x in enumerate(data):
-                accum[i]+=x
-        del data
-        peak=max(1,max(abs(min(accum)),abs(max(accum))))
-        gain=min(1.,32767/peak)
-        instrumental=array.array("h",(round(x*gain) for x in accum))
-        del accum
+        if separator=="roformer":
+            instrumental=load_stereo(stem("instrumental"))
+        else:
+            accum=array.array("i",load_stereo(stem("drums")))
+            for name in ("bass","other"):
+                data=load_stereo(stem(name))
+                if len(data)!=len(accum):
+                    raise ValueError("Duración de pistas inconsistente.")
+                for i,x in enumerate(data):
+                    accum[i]+=x
+            peak=max(1,max(abs(min(accum)),abs(max(accum))))
+            gain=min(1.,32767/peak)
+            instrumental=array.array("h",(round(x*gain) for x in accum))
+            del accum,data
         save_pcm(folder/"instrumental.wav",instrumental,44100,2)
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada")
-        stage("Preparando referencia vocal")
-        ref_level=normalize_reference(reference,folder/"reference-leveled.wav")
-        stage("Convirtiendo canto con Seed-VC")
+        conversion_started=time.perf_counter()
         converted=folder/"converted.wav"
-        windows=convert_svc_chunks(cli,models,backend,vocal,folder/"reference-leveled.wav",converted,folder,cancel,stage,quality_mode)
+        ref_level=None
+        if engine=="rvc":
+            windows=rvc_engine.convert_vocal(cli,models,backend,vocal,reference,profile,converted,folder,cancel,stage)
+        else:
+            stage("Preparando referencia vocal")
+            ref_level=normalize_reference(reference,folder/"reference-leveled.wav")
+            windows=convert_svc_chunks(cli,models,backend,vocal,folder/"reference-leveled.wav",converted,folder,cancel,stage,quality_mode)
+        conversion_seconds=time.perf_counter()-conversion_started
         stage("Mezclando pistas")
         new_voice=load_stereo(converted)
         original_voice=load_stereo(vocal)
@@ -446,13 +460,13 @@ def convert(root,models,runs,source,reference,profile,mode,cancel,stage,request=
         save_pcm(folder/"song.wav",result,44100,2)
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada")
-        metrics=dict(version=final.name,actual_seconds=len(result)/88200,seconds=seconds,total_s=time.perf_counter()-started)
+        metrics=dict(version=final.name,actual_seconds=len(result)/88200,seconds=seconds,total_s=time.perf_counter()-started,separation_s=split_seconds,conversion_s=conversion_seconds)
         write_json(folder/"version.json",dict(request=request or {"caption":"Conversión vocal","lyrics":""},metrics=metrics,
                   ai_generated=True,wav_sha256=hash_file(folder/"song.wav"),
                   editing=dict(mode="voice_conversion",source_sha256=hash_file(source),voice_profile_id=profile["id"],
                                voice_reference_sha256=profile["sha256"],reference_authorized=True,engine=TAG,
                                instrumental_sha256=hash_file(folder/"instrumental.wav"),separated_instrumental=True,
-                               voice_quality=quality,reference_level=ref_level,inference_steps=SVC_QUALITY[quality_mode][0],guidance=SVC_QUALITY[quality_mode][1],svc_quality=quality_mode,svc_model=svc_model_key(quality_mode),svc_windows=windows)))
+                               voice_quality=quality,reference_level=ref_level,vocal_engine=engine,separator=separator,overlap=overlap,inference_steps=SVC_QUALITY[quality_mode][0] if engine=="seed" else None,guidance=SVC_QUALITY[quality_mode][1] if engine=="seed" else None,svc_quality=quality_mode if engine=="seed" else None,svc_model=svc_model_key(quality_mode) if engine=="seed" else "rvc",svc_windows=windows)))
         write_json(folder/"display.json",{"title":(title or Path(source).stem)+" · "+profile["name"]})
         mixture.unlink()
         folder.rename(final)
@@ -629,9 +643,12 @@ def replace_vocal_pcm(source,old_voice,new_voice,rate,channels,start,end):
         raise ValueError("La mezcla del fragmento saturaría demasiado. No se guardó.")
     return output,dict(clipped_samples=clipped,pcm_outside_exact=True,fade_ms=1000*fade/rate)
 
-def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage,start,end,request=None,quality_mode="Equilibrada"):
+def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage,start,end,request=None,quality_mode="Equilibrada",separator="demucs",overlap=4,engine="seed"):
+    from . import rvc_engine
+    if separator not in SEPARATORS.values() or overlap not in (1,2,4) or engine not in ("seed","rvc"):
+        raise ValueError("Motor o separador inválido.")
     cli=binary(root,mode)
-    if not cli or not all(model_ready(models,k) for k in singing_keys(quality_mode)):
+    if not cli or not model_ready(models,separator) or not (rvc_engine.ready(models) if engine=="rvc" else model_ready(models,svc_model_key(quality_mode))):
         raise ValueError("Instala HTDemucs y Seed-VC en Modelos.")
     if not profile.get("authorized") or hash_file(reference)!=profile["sha256"]:
         raise ValueError("Referencia vocal no autorizada o modificada.")
@@ -643,7 +660,7 @@ def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage
         tmp=Path(tmp)
         vocal=tmp/"original-vocal.wav"
         stage("Separando la voz original")
-        extract_stem(root,models,mode,source,vocal,"vocals",cancel)
+        extract_stem(root,models,mode,source,vocal,"vocals",cancel,separator=separator,overlap=overlap)
         pcm,sr,ch=read_pcm(vocal)
         old=resample(pcm,sr,ch,rate,channels)
         del pcm
@@ -652,18 +669,21 @@ def convert_interval(root,models,runs,source,reference,profile,mode,cancel,stage
         clip=old[a*channels:b*channels]
         clip_path=tmp/"clip.wav"
         save_pcm(clip_path,resample(clip,rate,channels,44100,2),44100,2)
-        ref=tmp/"reference.wav"
-        normalize_reference(reference,ref)
         converted=tmp/"converted.wav"
         stage("Convirtiendo únicamente el fragmento")
-        windows=convert_svc_chunks(cli,models,"cpu" if mode=="cpu" else "cuda",clip_path,ref,converted,tmp,cancel,stage,quality_mode)
+        if engine=="rvc":
+            windows=rvc_engine.convert_vocal(cli,models,"cpu" if mode=="cpu" else "cuda",clip_path,reference,profile,converted,tmp,cancel,stage)
+        else:
+            ref=tmp/"reference.wav"
+            normalize_reference(reference,ref)
+            windows=convert_svc_chunks(cli,models,"cpu" if mode=="cpu" else "cuda",clip_path,ref,converted,tmp,cancel,stage,quality_mode)
         balanced,quality=balance_vocals(load_stereo(clip_path),load_stereo(converted))
         replacement=resample(balanced,44100,2,rate,channels)
         mixed,report=replace_vocal_pcm(original,old,replacement,rate,channels,start,end)
         if cancel.is_set():
             raise InterruptedError("Conversión cancelada.")
         return save_interval_version(runs,source,mixed,rate,channels,start,end,
-             dict(mode="voice_interval",profile_id=profile["id"],voice_quality=quality,svc_windows=windows,**report),
+             dict(mode="voice_interval",profile_id=profile["id"],voice_quality=quality,vocal_engine=engine,separator=separator,svc_windows=windows,**report),
              request,Path(source).stem+" · "+profile["name"]+" · Fragmento")
 
 def save_interval_version(runs,source,pcm,rate,channels,start,end,editing,request,title):

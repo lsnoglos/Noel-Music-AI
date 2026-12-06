@@ -33,7 +33,7 @@ from .hardware import recommend, operation_warning
 from .creative_ui import center_dialog, draw_play_state
 from .ui_theme import create_style
 from .studio import render, write_json
-from . import editor, voice_profiles, voice_engine
+from . import editor, voice_profiles, voice_engine, rvc_engine
 
 
 class Studio:
@@ -76,6 +76,12 @@ class Studio:
         self.lyrics_default = self.paths.get("lyrics_model", "lm")
         if self.lyrics_default not in LYRIC_MODELS:
             self.lyrics_default = "lm"
+        self.vocal_engine=self.paths.get("vocal_engine","seed")
+        if self.vocal_engine not in ("seed","rvc"):
+            self.vocal_engine="seed"
+        self.creation_separator=self.paths.get("creation_separator","demucs")
+        if self.creation_separator not in voice_engine.SEPARATORS.values():
+            self.creation_separator="demucs"
         self.svc_quality=self.paths.get("svc_quality","Equilibrada")
         if self.svc_quality not in voice_engine.SVC_QUALITY:
             self.svc_quality="Equilibrada"
@@ -328,6 +334,15 @@ class Studio:
                 save=ttk.Button(controls,text="↓ Guardar copia",command=lambda k=key:self.transfer_voice_model(k,True),state="disabled")
                 save.pack(side="left",padx=2)
                 self.voice_save_buttons[key]=save
+        ttk.Label(setup,text="Conversión cantada · perfiles entrenados",font=("Segoe UI",15,"bold")).pack(anchor="w",pady=(16,4))
+        ttk.Label(setup,text="RVC F16 GGUF · HuBERT + RMVPE. Requiere una voz entrenada propia o autorizada.",wraplength=600).pack(anchor="w")
+        self.rvc_state=ttk.Label(setup,text="Comprobando RVC…")
+        self.rvc_state.pack(anchor="w")
+        row=ttk.Frame(setup)
+        row.pack(fill="x")
+        ttk.Button(row,text="↓ Descargar / verificar",command=lambda:self.install_rvc()).pack(side="left",padx=2)
+        ttk.Button(row,text="↑ Cargar GGUF",command=lambda:self.install_rvc(True)).pack(side="left",padx=2)
+        ttk.Button(row,text="↓ Guardar copia",command=self.export_rvc).pack(side="left",padx=2)
         ttk.Label(setup,text="Edición musical",font=("Segoe UI",15,"bold")).pack(anchor="w",pady=(16,4))
         ttk.Label(setup,text="Cover y Repaint reutilizan los modelos ACE-Step de Generación musical. Selección en Configuración; no requieren otro archivo.",wraplength=600).pack(anchor="w")
         self.voice_runtime_status=ttk.Label(setup,text="Motor audio.cpp")
@@ -355,6 +370,10 @@ class Studio:
         self.editor_setting.set(MUSIC[self.editor_default])
         self.svc_setting=self.combo(settings,"Calidad de voz cantada",list(voice_engine.SVC_QUALITY),"Equilibrada Q8: 50 pasos/0.7. Suave A: Q8 50/0.5. Detallada B: Q8 70/0.7. F16 C: 50/0.7 y D: 70/0.7. Opciones experimentales.")
         self.svc_setting.set(self.svc_quality)
+        self.vocal_engine_setting=self.combo(settings,"Motor vocal",["Seed-VC","RVC personalizado (experimental)"],"RVC requiere un checkpoint entrenado asociado al perfil.")
+        self.vocal_engine_setting.set("Seed-VC" if self.vocal_engine=="seed" else "RVC personalizado (experimental)")
+        self.creation_sep_setting=self.combo(settings,"Separador para conversión vocal",list(voice_engine.SEPARATORS),"Se aplica a creación y conversión en editor. RoFormer usa 4 solapamientos.")
+        self.creation_sep_setting.set(next(k for k,v in voice_engine.SEPARATORS.items() if v==self.creation_separator))
         ttk.Label(settings,text="Voz hablada: Qwen3-TTS 0.6B · Voz cantada: Seed-VC Q8 o F16, según calidad seleccionada.",wraplength=620,style="Field.TLabel").pack(anchor="w",pady=5)
         ttk.Button(settings, text="Guardar cambios", style="Accent.TButton", command=self.save_preferences).pack(anchor="w", pady=6)
         self.button(settings, "Alternar tema claro / oscuro", lambda: self.theme("Claro" if self.dark else "Oscuro"))
@@ -656,6 +675,14 @@ class Studio:
                         self.stage += f" · {speed/1e6:.1f} MB/s"
                 self.download_sample = n, total, now
                 self.progress.configure(mode="determinate", value=percent)
+            elif kind == "rvc_inventory":
+                self.rvc_state.configure(text="✓ RVC instalado y verificado" if text else "○ RVC no instalado o requiere verificación")
+            elif kind == "rvc_attached":
+                self.refresh_voices()
+            elif kind == "lab_result":
+                label,folder,item=text
+                self.lab_items.append((folder,item))
+                self.lab_list.insert("end",label+" · "+("OK" if item["status"]=="ok" else "Falló")+" · "+f"{item['elapsed_s']:.1f} s")
             elif kind == "voice_inventory":
                 states,ready=text
                 for key,ok in states.items():
@@ -976,6 +1003,7 @@ class Studio:
                 rows.append(f"{name} · {state}")
             self.events.put(("inventory", ("\n".join(rows), inventory, missing)))
             self.events.put(("voice_inventory",({k:voice_engine.model_ready(self.models,k) for k in voice_engine.MODELS},bool(voice_engine.binary(RUNTIME,self.device_mode)))))
+            self.events.put(("rvc_inventory",rvc_engine.ready(self.models)))
             self.events.put(("text_runtime", "✓ Motor Qwen instalado y verificado" if text_engine.runtime_ready(RUNTIME,self.device_mode) else "Motor Qwen no instalado para "+DEVICES[self.device_mode]))
         self.run(work, "Diagnóstico")
 
@@ -1162,6 +1190,18 @@ class Studio:
         ttk.Button(row,text="▶",command=self.play_voice_profile,width=3).pack(side="left")
         ttk.Button(row,text="↓ WAV",command=self.export_voice_profile).pack(side="left")
         ttk.Button(row,text="Eliminar",command=self.delete_voice_profile).pack(side="left")
+        ttk.Button(right,text="↑ Asociar modelo RVC al perfil",command=self.attach_rvc).pack(fill="x",pady=3)
+        lab=ttk.Labelframe(right,text="Laboratorio vocal · comparación A/B",padding=5)
+        lab.pack(fill="x",pady=4)
+        ttk.Button(lab,text="Abrir audio y comparar 20 s",command=self.run_vocal_lab).pack(fill="x")
+        self.lab_list=tk.Listbox(lab,height=4,exportselection=False)
+        self.lab_list.pack(fill="x")
+        self.lab_items=[]
+        row=ttk.Frame(lab)
+        row.pack(fill="x")
+        ttk.Button(row,text="▶ Voz",command=lambda:self.play_lab("voice.wav")).pack(side="left")
+        ttk.Button(row,text="▶ Mezcla",command=lambda:self.play_lab("mix.wav")).pack(side="left",padx=3)
+        ttk.Button(row,text="Carpeta",command=self.open_lab).pack(side="left")
         ttk.Label(right,text="Frases de prueba",style="Field.TLabel",font=("Segoe UI",14,"bold")).pack(anchor="w",pady=(8,2))
         self.phrase_list=tk.Listbox(right,height=5,background="white",foreground="#22243a",exportselection=False)
         self.phrase_list.pack(fill="both",expand=True)
@@ -1447,6 +1487,53 @@ class Studio:
                 except (OSError,ValueError) as exc:
                     messagebox.showerror("Voz hablada",str(exc))
 
+    def run_vocal_lab(self):
+        if self.busy or self.recording.active:
+            return
+        profile=self.selected_profile()
+        if not profile:
+            return
+        source=filedialog.askopenfilename(filetypes=[("Audio","*.wav *.mp3")])
+        if not source:
+            return
+        if not messagebox.askokcancel("Laboratorio","Confirmo que puedo procesar la canción y la voz. Se compararán los primeros 20 segundos con los modelos instalados; los resultados quedan locales.",parent=self.w):
+            return
+        ref=voice_profiles.reference(self.voice_root,profile)
+        variants=["Equilibrada","Alta fidelidad F16 (prueba C)"]
+        variants=[q for q in variants if voice_engine.model_path(self.models,voice_engine.svc_model_key(q)).is_file()]
+        if rvc_engine.ready(self.models,verify=False) and (ref.parent/"rvc"/"model.json").is_file():
+            variants.append("RVC personalizado")
+        if not variants:
+            messagebox.showinfo("Laboratorio","Instala al menos un modelo de canto y, para RVC, asocia un checkpoint.")
+            return
+        self.lab_items=[]
+        self.lab_list.delete(0,"end")
+        folder=RUNTIME/"vocal-lab"/secrets.token_hex(8)
+        mode=self.device_mode
+        separator=self.creation_separator
+        def work():
+            with tempfile.TemporaryDirectory(prefix="noel-lab-") as tmp:
+                wav=Path(tmp)/"source.wav"
+                voice_profiles.import_audio(source,wav,min_seconds=1)
+                result=rvc_engine.laboratory(RUNTIME,self.models,folder,wav,ref,profile,mode,separator,4,variants,self.cancel,
+                    lambda s:self.events.put(("stage",s)),lambda label,path,item:self.events.put(("lab_result",(label,path,item))))
+            return f"Laboratorio: {sum(x['status']=='ok' for x in result)}/{len(result)} pruebas generadas. Escucha y compara."
+        self.run(work,"Laboratorio vocal")
+
+    def play_lab(self,name):
+        selected=self.lab_list.curselection()
+        if selected:
+            folder,item=self.lab_items[selected[0]]
+            if item["status"]=="ok":
+                self.play_editor_file(folder/name)
+            else:
+                messagebox.showinfo("Laboratorio",item.get("error","Prueba fallida."),parent=self.w)
+
+    def open_lab(self):
+        selected=self.lab_list.curselection()
+        if selected:
+            os.startfile(self.lab_items[selected[0]][0].parent)
+
     def refresh_voices(self):
         old=self.voice.get()
         previous=self.edit_target_voice.get()
@@ -1459,7 +1546,7 @@ class Studio:
         self.edit_target_voice.set(previous if previous in self.edit_target_voice["values"] else "Original / automática")
         self.voice_list.delete(0,"end")
         for index,(label,p) in enumerate(self.voice_profiles.items()):
-            self.voice_list.insert("end",f"{p['name']} · {p['kind']} · {p['seconds']:.1f} s")
+            self.voice_list.insert("end",f"{p['name']} · {p['kind']} · {p['seconds']:.1f} s"+(" · RVC" if (self.voice_root/p["id"]/"rvc"/"model.json").is_file() else ""))
             if selected and p["id"]==selected["id"]:
                 self.voice_list.selection_set(index)
         self.voice_selection_changed()
@@ -1632,6 +1719,55 @@ class Studio:
             return "Modelo copiado y verificado."
         self.run(work,"Guardar modelo" if export else "Cargar modelo",download=True)
 
+    def install_rvc(self,local=False):
+        if self.busy:
+            return
+        source=None
+        if local:
+            source=filedialog.askopenfilename(filetypes=[("RVC GGUF","*.gguf")])
+            if not source:
+                return
+        if not messagebox.askokcancel("RVC","Consultar la revisión fija de Hugging Face y verificar el SHA-256 del modelo. La descarga puede ocupar varios GB. ¿Continuar?",parent=self.w):
+            return
+        mode=self.device_mode
+        def work():
+            rvc_engine.install(self.models,self.cancel,lambda n,b,t:self.events.put(("progress",(n,b,t))),source)
+            voice_engine.install(RUNTIME,self.models,mode,self.cancel,lambda n,b,t:self.events.put(("progress",(n,b,t))),keys=())
+            self.events.put(("rvc_inventory",True))
+            return "RVC descargado/cargado y verificado."
+        self.run(work,"Instalación RVC",download=True)
+
+    def export_rvc(self):
+        if self.busy or not rvc_engine.ready(self.models,verify=False):
+            return
+        folder=filedialog.askdirectory(title="Guardar copia del modelo RVC")
+        if not folder:
+            return
+        source=rvc_engine.package_path(self.models)
+        dest=Path(folder)/source.name
+        if dest.resolve()==source.resolve() or dest.exists():
+            return
+        meta=json.loads(rvc_engine.manifest_path(self.models).read_text("utf-8"))
+        self.run(lambda:voice_engine.copy_verified_weight(source,dest,meta["size"],meta["sha256"],self.cancel,lambda n:self.events.put(("progress",(source.name,n,meta["size"])))) or "Copia verificada.","Guardar RVC",download=True)
+
+    def attach_rvc(self):
+        if self.busy:
+            return
+        profile=self.selected_profile()
+        if not profile:
+            return
+        checkpoint=filedialog.askopenfilename(title="Modelo RVC entrenado y de confianza",filetypes=[("RVC","*.pth *.pt")])
+        if not checkpoint:
+            return
+        index=filedialog.askopenfilename(title="Índice correspondiente (Cancelar para omitir)",filetypes=[("Índice FAISS","*.index")])
+        if not messagebox.askokcancel("Autorización","Confirmo que la voz es propia o autorizada y que el checkpoint e índice proceden de una fuente de confianza.",parent=self.w):
+            return
+        def work():
+            rvc_engine.attach(self.voice_root,profile,checkpoint,index,True,self.cancel)
+            self.events.put(("rvc_attached",None))
+            return "Modelo entrenado asociado al perfil."
+        self.run(work,"Importar voz RVC")
+
     def install_voice_components(self,purpose="singing"):
         if self.busy or self.recording.active:
             return
@@ -1648,19 +1784,26 @@ class Studio:
             return "Componentes vocales instalados."
         self.run(work,"Instalación vocal",download=True)
 
-    def voice_precheck(self):
+    def voice_precheck(self,profile=None):
         mode=self.device_mode
-        if not voice_engine.binary(RUNTIME,mode,verify=False) or not all(voice_engine.model_path(self.models,k).is_file() for k in voice_engine.singing_keys(self.svc_quality)):
-            messagebox.showinfo("Voces","Instala HTDemucs y "+("Seed-VC F16" if voice_engine.svc_model_key(self.svc_quality)=="seed_f16" else "Seed-VC Q8")+" y audio.cpp desde Modelos.")
+        ready=rvc_engine.ready(self.models,verify=False) if self.vocal_engine=="rvc" else voice_engine.model_path(self.models,voice_engine.svc_model_key(self.svc_quality)).is_file()
+        if not voice_engine.binary(RUNTIME,mode,verify=False) or not voice_engine.model_path(self.models,self.creation_separator).is_file() or not ready:
+            messagebox.showinfo("Voces","Instala el separador y motor vocal elegidos desde Modelos.")
             self.show_page("Modelos")
             return False
+        if self.vocal_engine=="rvc":
+            try:
+                rvc_engine.attachment(voice_profiles.reference(self.voice_root,profile),profile,verify=False)
+            except (OSError,ValueError,TypeError,KeyError):
+                messagebox.showinfo("Voces","Asocia primero un modelo RVC entrenado al perfil seleccionado.",parent=self.w)
+                return False
         info=self.hardware or {}
         gpu=info.get("gpu") or {}
         if mode!="cpu" and not gpu:
             messagebox.showinfo("Voces","No se detectó NVIDIA. Ajusta el procesador en Configuración.")
             self.show_page("Configuración")
             return False
-        if voice_engine.svc_model_key(self.svc_quality)=="seed_f16" and not messagebox.askyesno("Seed-VC F16","F16 es experimental y consume más memoria. Prueba primero 15–30 segundos. No se cambiará automáticamente a Q8. ¿Continuar?",parent=self.w):
+        if self.vocal_engine=="seed" and voice_engine.svc_model_key(self.svc_quality)=="seed_f16" and not messagebox.askyesno("Seed-VC F16","F16 es experimental y consume más memoria. Prueba primero 15–30 segundos. No se cambiará automáticamente a Q8. ¿Continuar?",parent=self.w):
             return False
         if mode=="cpu" or (gpu.get("free_mib") or 0)<6000 or (info.get("ram_available") or 0)<6*2**30:
             return messagebox.askyesno("Recursos de conversión vocal","La conversión puede tardar mucho o agotar memoria. Recomendamos una prueba de 15–30 segundos. ¿Continuar?")
@@ -1670,7 +1813,7 @@ class Studio:
         source=self.runs/result["version"]/"song.wav"
         request=json.loads(source.with_name("version.json").read_text("utf-8"))["request"]
         return voice_engine.convert(RUNTIME,self.models,self.runs,source,voice_profiles.reference(self.voice_root,profile),
-                                    profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request,title,quality_mode=self.svc_quality)
+                                    profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request,title,quality_mode=self.svc_quality,separator=self.creation_separator,engine=self.vocal_engine)
 
     def replace_editor_voice(self):
         if self.busy or not self.edit_source or not self.edit_consent.get():
@@ -1680,7 +1823,7 @@ class Studio:
         if not profile:
             messagebox.showinfo("Editor musical","Selecciona un perfil vocal guardado.")
             return
-        if not self.voice_precheck():
+        if not self.voice_precheck(profile):
             return
         source=self.edit_source
         # Preserve original metadata only if it belongs to the selected source; never substitute edited lyrics.
@@ -1698,7 +1841,7 @@ class Studio:
                 return
         def work():
             args=(RUNTIME,self.models,self.runs,source,voice_profiles.reference(self.voice_root,profile),profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)))
-            result=voice_engine.convert_interval(*args,*interval,request,quality_mode=self.svc_quality) if interval else voice_engine.convert(*args,request,quality_mode=self.svc_quality)
+            result=voice_engine.convert_interval(*args,*interval,request,quality_mode=self.svc_quality,separator=self.creation_separator,engine=self.vocal_engine) if interval else voice_engine.convert(*args,request,quality_mode=self.svc_quality,separator=self.creation_separator,engine=self.vocal_engine)
             self.events.put(("edited",result["version"]))
             return "Nueva versión vocal guardada. "+result.get("voice_warning","")
         self.run(work,"Edición musical")
@@ -1727,11 +1870,11 @@ class Studio:
             source=Path(path)
         if not messagebox.askyesno("Voces","¿Confirmas que tienes autorización sobre la grabación de origen y la voz elegida?"):
             return
-        if not self.voice_precheck():
+        if not self.voice_precheck(profile):
             return
         def work():
             result=voice_engine.convert(RUNTIME,self.models,self.runs,source,voice_profiles.reference(self.voice_root,profile),
-                                        profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request,title,quality_mode=self.svc_quality)
+                                        profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),request,title,quality_mode=self.svc_quality,separator=self.creation_separator,engine=self.vocal_engine)
             self.events.put(("song",("Conversión vocal lista",result["version"])))
             return "Nueva versión vocal guardada."
         self.run(work,"Conversión vocal")
@@ -2263,7 +2406,7 @@ class Studio:
         fidelity=self.edit_fidelity.get()
         preserve=self.exact_pcm.get()
         profile=self.voice_profiles.get(self.edit_target_voice.get())
-        if profile and not self.voice_precheck():
+        if profile and not self.voice_precheck(profile):
             return
         self.edit_status.configure(text="Preparando edición experimental…")
         def work():
@@ -2275,7 +2418,7 @@ class Studio:
                 try:
                     if mode=="repaint":
                         edited=self.runs/result["version"]/"song.wav"
-                        result=voice_engine.convert_interval(RUNTIME,self.models,self.runs,edited,voice_profiles.reference(self.voice_root,profile),profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics},quality_mode=self.svc_quality)
+                        result=voice_engine.convert_interval(RUNTIME,self.models,self.runs,edited,voice_profiles.reference(self.voice_root,profile),profile,self.device_mode,self.cancel,lambda s:self.events.put(("stage",s)),start,end,{"caption":caption,"lyrics":lyrics},quality_mode=self.svc_quality,separator=self.creation_separator,engine=self.vocal_engine)
                     else:
                         result=self.apply_voice_result(result,profile)
                 except (InterruptedError, OSError, ValueError, RuntimeError) as exc:
@@ -2307,7 +2450,7 @@ class Studio:
         total=sum(x[1] for x in catalog().values())
         extra=sum(x[1] for device in modes for x in text_engine.ASSETS[text_engine.kind(device)])
         voice_total=sum(x[1] for x in voice_engine.MODELS.values())+sum(x[1] for mode in modes for x in voice_engine.ASSETS[voice_engine.kind(mode)])
-        note=f"Todos los modelos del catálogo: hasta {total/1e9:.2f} GB. Motores de letras: hasta {extra/1e9:.2f} GB. Componentes vocales opcionales (incluidos en esta descarga): hasta {voice_total/1e9:.2f} GB, sujetos a licencias de terceros. Si el motor musical falta o está dañado, también se descargará el portable compatible. Los archivos válidos se conservan. Se requiere espacio adicional para extraer los motores. ¿Comenzar?"
+        note=f"Todos los modelos del catálogo: hasta {total/1e9:.2f} GB. Motores de letras: hasta {extra/1e9:.2f} GB. Componentes vocales opcionales (incluidos en esta descarga): hasta {voice_total/1e9:.2f} GB, sujetos a licencias de terceros. Si el motor musical falta o está dañado, también se descargará el portable compatible. Los archivos válidos se conservan. RVC experimental se descarga por separado desde Modelos. Se requiere espacio adicional para extraer los motores. ¿Comenzar?"
         if not messagebox.askyesno("Descargar todo",note):
             return
         directory=self.models
@@ -2432,6 +2575,9 @@ class Studio:
         self.paths["editor_model"]=self.editor_default
         self.svc_quality=self.svc_setting.get()
         self.paths["svc_quality"]=self.svc_quality
+        self.vocal_engine="seed" if self.vocal_engine_setting.get()=="Seed-VC" else "rvc"
+        self.creation_separator=voice_engine.SEPARATORS[self.creation_sep_setting.get()]
+        self.paths.update(vocal_engine=self.vocal_engine,creation_separator=self.creation_separator)
         write_json(self.config,self.paths)
         self.status.set("Preferencias guardadas. Los modelos se cargan cuando se necesitan.")
         self.inspect()
@@ -2815,7 +2961,7 @@ class Studio:
             lyrics=vocal_lyrics(lyrics,self.voice.get())
         if profile and not messagebox.askokcancel("Autorización","Confirmo que tengo autorización para utilizar esta voz en la canción.",parent=self.w):
             return
-        if profile and not self.voice_precheck():
+        if profile and not self.voice_precheck(profile):
             return
         seed = secrets.randbelow(2**31)
         language = LANGUAGES[self.language.get()][0]
