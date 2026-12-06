@@ -46,3 +46,40 @@ class RVCTests(unittest.TestCase):
             path.write_bytes(b"foo")
             rvc_engine.manifest_path(root).write_text('{"revision":"other","size":3,"sha256":"'+("a"*64)+'"}')
             self.assertFalse(rvc_engine.ready(root))
+
+    def test_alignment_diagnostic(self):
+        import random
+        rng=random.Random(20)
+        block=882*2
+        original=array.array("h")
+        for i in range(60):
+            original.extend([rng.randint(200,4000)]*block)
+        delayed=array.array("h",[0]*(3*block))+original[:-3*block]
+        result=rvc_engine.envelope_alignment(original,delayed)
+        self.assertEqual(result["estimated_delay_ms"],60)
+        self.assertGreater(result["correlation"],.99)
+
+    def test_lab_compares_common_stems(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"input.wav"
+            save_pcm(source,array.array("h",[1000,1000,-1000,-1000]*44100*3),44100,2)
+            profile=create_profile(root/"voices",source,"Own",True,"Cantada")
+            ref=reference(root/"voices",profile)
+            calls=[]
+            def separate(root,models,mode,source,destination,kind,cancel,**kwargs):
+                calls.append("sep")
+                shutil.copyfile(source,destination)
+            def convert(cli,models,backend,source,ref,output,folder,cancel,stage,quality,seed=None):
+                calls.append((quality,seed,source))
+                shutil.copyfile(source,output)
+                return []
+            with patch("noel.voice_engine.binary",return_value=root/"cli.exe"),patch("noel.voice_engine.extract_stem",side_effect=separate),patch("noel.voice_engine.model_ready",return_value=True),patch("noel.voice_engine.convert_svc_chunks",side_effect=convert),patch("noel.diagnostics.PeakMonitor") as pm:
+                pm.return_value.__enter__.return_value.peak_gpu_mib=100
+                pm.return_value.__enter__.return_value.peak_ram_bytes=200
+                report=rvc_engine.laboratory(root,root,root/"lab",source,ref,profile,"cpu","demucs",4,["Equilibrada","Alta fidelidad F16 (prueba C)"],threading.Event(),lambda _:None,lambda *args:None)
+            self.assertEqual(calls.count("sep"),1)
+            self.assertEqual(calls[1][1:],calls[2][1:])
+            self.assertTrue(all(x["status"]=="ok" for x in report))
+            self.assertTrue((root/"lab"/"test-2"/"mix.wav").exists())

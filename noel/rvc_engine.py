@@ -23,7 +23,9 @@ def package_path(models):
 def package_metadata():
     with urllib.request.urlopen(METADATA,timeout=30) as response:
         entries=json.loads(response.read(1024*1024))
-    entry=next(x for x in entries if x.get("path")==FILE)
+    entry=next((x for x in entries if x.get("path")==FILE),None)
+    if not entry:
+        raise ValueError("El archivo RVC no está disponible en la revisión fijada.")
     size=entry["size"]
     digest=entry["lfs"]["oid"]
     if not isinstance(size,int) or not 0<size<=MAX_WEIGHT or not re.fullmatch("[0-9a-f]{64}",digest):
@@ -139,6 +141,30 @@ def convert_vocal(cli,models,backend,source,reference_path,profile,output,folder
     return {"engine":"rvc","seconds":time.perf_counter()-start,"duration_delta_s":delta/88200,
             "checkpoint_sha256":hash_file(checkpoint),"retrieval_blend":0.5 if index else 0}
 
+def envelope_alignment(original,converted,rate=44100):
+    """Coarse RMS correlation; diagnostic only, not proof of phonetic alignment."""
+    import math
+    block=max(1,round(rate*.02))*2
+    def env(pcm):
+        return [math.sqrt(sum(x*x for x in pcm[i:i+block])/len(pcm[i:i+block]))
+                for i in range(0,len(pcm),block)]
+    a,b=env(original),env(converted)
+    scores=[]
+    for shift in range(-10,11):
+        pairs=[(x,b[i+shift]) for i,x in enumerate(a) if 0<=i+shift<len(b)]
+        if len(pairs)<20:
+            continue
+        mx=sum(x for x,y in pairs)/len(pairs)
+        my=sum(y for x,y in pairs)/len(pairs)
+        xx=sum((x-mx)**2 for x,y in pairs)
+        yy=sum((y-my)**2 for x,y in pairs)
+        if xx>0 and yy>0:
+            scores.append((sum((x-mx)*(y-my) for x,y in pairs)/math.sqrt(xx*yy),shift))
+    if not scores:
+        return {"estimated_delay_ms":None,"correlation":None}
+    score,shift=max(scores,key=lambda item:(item[0],-abs(item[1])))
+    return {"estimated_delay_ms":shift*20,"correlation":round(score,4),"method":"RMS envelope, ±200 ms, no correction"}
+
 def laboratory(root,models,folder,source,reference_path,profile,mode,separator,overlap,variants,cancel,stage,on_result):
     from . import voice_engine as ve
     from .voice_profiles import read_pcm,resample
@@ -182,11 +208,13 @@ def laboratory(root,models,folder,source,reference_path,profile,mode,separator,o
                     key=ve.svc_model_key(label)
                     if not ve.model_ready(models,key):
                         raise ValueError("Modelo no instalado: "+key)
-                    detail=ve.convert_svc_chunks(cli,models,backend,vocal,ref,out,sub,cancel,stage,label)
-                balanced,quality=ve.balance_vocals(original,ve.load_stereo(out))
+                    detail=ve.convert_svc_chunks(cli,models,backend,vocal,ref,out,sub,cancel,stage,label,seed=2026)
+                converted=ve.load_stereo(out)
+                alignment=envelope_alignment(original,converted)
+                balanced,quality=ve.balance_vocals(original,converted)
                 save_pcm(sub/"voice.wav",balanced,44100,2)
                 save_pcm(sub/"mix.wav",ve.mix_stems(backing,balanced),44100,2)
-            item.update(status="ok",detail=detail,quality=quality,peak_system_gpu_mib=monitor.peak_gpu_mib,
+            item.update(status="ok",detail=detail,quality=quality,alignment_diagnostic=alignment,peak_system_gpu_mib=monitor.peak_gpu_mib,
                         peak_system_ram_bytes=monitor.peak_ram_bytes)
         except InterruptedError:
             raise

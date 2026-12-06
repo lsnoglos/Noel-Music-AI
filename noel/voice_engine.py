@@ -295,7 +295,7 @@ def svc_signal_stats(samples,rate,channels=1):
     return {"peak_pcm16":peak,"rms_pcm16":rms(samples),"max_20ms_rms_pcm16":max_block_rms,
             "near_silent":peak<=256 and max_block_rms<=32}
 
-def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,stage,quality="Equilibrada"):
+def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,stage,quality="Equilibrada",seed=None):
     """External overlap-add workaround; logs and intermediate WAVs remain local."""
     steps,guidance=SVC_QUALITY[quality]
     model_key=svc_model_key(quality)
@@ -333,11 +333,15 @@ def convert_svc_chunks(cli,models,backend,source,reference,output,folder,cancel,
             entry["status"]="skipped_near_silence"
         else:
             try:
-                run_cli(cli,["--task","svc","--family","seed_vc","--model",model_path(models,model_key),
-                             "--backend",backend,"--task-route","v1_svc","--audio",input_path,
-                             "--voice-ref",reference,"--out",target,"--out-format","pcm16",
-                             "--num-inference-steps",str(steps),"--request-option",f"inference_guidance_scale={guidance}","--request-option","f0_condition=true",
-                             "--request-option","auto_f0_adjust=false"],cancel,log)
+                args=["--task","svc","--family","seed_vc","--model",model_path(models,model_key),
+                      "--backend",backend,"--task-route","v1_svc","--audio",input_path,
+                      "--voice-ref",reference,"--out",target,"--out-format","pcm16",
+                      "--num-inference-steps",str(steps),"--request-option",f"inference_guidance_scale={guidance}","--request-option","f0_condition=true",
+                      "--request-option","auto_f0_adjust=false"]
+                if seed is not None:
+                    args.extend(["--request-option",f"seed={seed+i}"])
+                    entry["seed"]=seed+i
+                run_cli(cli,args,cancel,log)
             except RuntimeError as exc:
                 entry["status"]="failed"
                 if log.is_file() and "requires voiced F0 values" in log.read_text(encoding="utf-8",errors="replace"):

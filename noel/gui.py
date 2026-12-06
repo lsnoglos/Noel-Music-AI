@@ -1202,6 +1202,10 @@ class Studio:
         ttk.Button(row,text="▶ Voz",command=lambda:self.play_lab("voice.wav")).pack(side="left")
         ttk.Button(row,text="▶ Mezcla",command=lambda:self.play_lab("mix.wav")).pack(side="left",padx=3)
         ttk.Button(row,text="Carpeta",command=self.open_lab).pack(side="left")
+        row=ttk.Frame(lab)
+        row.pack(fill="x")
+        ttk.Button(row,text="▶ Original",command=lambda:self.play_lab("original-vocal.wav")).pack(side="left")
+        ttk.Button(row,text="▶ Sin nivelar",command=lambda:self.play_lab("raw.wav")).pack(side="left",padx=3)
         ttk.Label(right,text="Frases de prueba",style="Field.TLabel",font=("Segoe UI",14,"bold")).pack(anchor="w",pady=(8,2))
         self.phrase_list=tk.Listbox(right,height=5,background="white",foreground="#22243a",exportselection=False)
         self.phrase_list.pack(fill="both",expand=True)
@@ -1524,7 +1528,9 @@ class Studio:
         selected=self.lab_list.curselection()
         if selected:
             folder,item=self.lab_items[selected[0]]
-            if item["status"]=="ok":
+            if name=="original-vocal.wav":
+                self.play_editor_file(folder.parent/name)
+            elif item["status"]=="ok":
                 self.play_editor_file(folder/name)
             else:
                 messagebox.showinfo("Laboratorio",item.get("error","Prueba fallida."),parent=self.w)
@@ -2561,7 +2567,13 @@ class Studio:
         if lyrics in TEXT_BASES and not (text_engine.runtime_dir(RUNTIME,device)/"llama-server.exe").is_file():
             warning += "\nEl motor de letras Qwen para el procesador elegido todavía debe instalarse desde Modelos."
         selected_svc=self.svc_setting.get()
-        if voice_engine.svc_model_key(selected_svc)=="seed_f16":
+        if self.vocal_engine_setting.get()=="RVC personalizado (experimental)":
+            if not rvc_engine.ready(self.models,verify=False):
+                warning += "\nRVC F16 está pendiente de descargar en Modelos."
+            warning += "\nRVC requiere asociar un checkpoint entrenado al perfil de voz."
+        if not voice_engine.model_path(self.models,voice_engine.SEPARATORS[self.creation_sep_setting.get()]).is_file():
+            warning += "\nEl separador vocal seleccionado está pendiente de descargar."
+        if self.vocal_engine_setting.get()=="Seed-VC" and voice_engine.svc_model_key(selected_svc)=="seed_f16":
             warning += "\nSeed-VC F16 es experimental; puede agotar RAM o VRAM."
             if not voice_engine.model_path(self.models,"seed_f16").is_file():
                 warning += "\nDescarga Seed-VC F16 desde Modelos antes de convertir canto."
